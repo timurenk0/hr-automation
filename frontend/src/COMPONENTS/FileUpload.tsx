@@ -1,14 +1,16 @@
 import { Button } from "@mui/material";
 import { useState } from "react"
 import UploadFileIcon from "@mui/icons-material/UploadFile"
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 const FileUpload = () => {
     const [file, setFile] = useState<File | null>(null);
-    const [fileContent, setFileContent] = useState({
-        links: {},
-        content: ""
-    });
+    // const [fileContent, setFileContent] = useState({
+    //     links: {},
+    //     content: ""
+    // });
+
+    const queryClient = useQueryClient();
 
     const handleInput = (e: React.ChangeEvent<HTMLInputElement>) => {
         const files = e.target.files;
@@ -44,8 +46,12 @@ const FileUpload = () => {
 
 
             console.log(data);
-            setFileContent(data)
+            // setFileContent(data)
             return data;
+        },
+        onSuccess: () => {
+            queryClient.invalidateQueries({ queryKey: ["parsed-files"] })
+            alert("File uploaded!")
         }
     });
 
@@ -60,13 +66,13 @@ const FileUpload = () => {
         </div>
         <p>File Size: {file ? `${(file.size/1000/1000).toFixed(2)} MB` : 0}</p>
 
-        <ul>
+        {/* <ul>
             {Object.entries(fileContent.links).map(([k, v]) => (
                 <li key={k}><b>{k}</b>: {v ? <a target="_blank" className="underline text-sky-500" href={String(v)}>{String(v)}</a> : "Not found"}</li>
             ))}
         </ul>
 
-        {fileContent.content}
+        {fileContent.content} */}
     </div>
   )
 }

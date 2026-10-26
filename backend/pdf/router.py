@@ -18,11 +18,15 @@ from pdf.exceptions import (
 )
 from pdf.schemas import PDFDocumentRead
 from pdf.service import PDFService
-
+from utility.temp_links_storage import get_items
 
 router = APIRouter(tags=["PDF"])
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
-PDF_CONTENT_TYPES = {"application/pdf", "application/octet-stream", "binary/octet-stream"}
+PDF_CONTENT_TYPES = {
+    "application/pdf",
+    "application/octet-stream",
+    "binary/octet-stream",
+}
 
 
 @router.post(
@@ -58,6 +62,8 @@ def upload_pdf(
         if not pdf_bytes:
             raise PDFEmptyUploadError()
 
+        service.save_document(pdf.filename, pdf_bytes)
+
         return PDFDocumentRead.model_validate(
             service.create_document(pdf.filename, pdf_bytes)
         )
@@ -81,3 +87,8 @@ def get_pdf(
         raise PDFNotFoundError()
 
     return PDFDocumentRead.model_validate(document)
+
+
+@router.get("/pdf-parsed")
+def get_parsed_pdf():
+    return get_items()
