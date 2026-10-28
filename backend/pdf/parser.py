@@ -9,15 +9,7 @@ from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
 from pdf.exceptions import PDFEncryptedError, PDFInvalidError
-
-
-# Keep the original URL alongside its normalized hostname. The service uses
-# these values to create a PDFLink; category is reserved for later classification.
-@dataclass(slots=True)
-class ExtractedLink:
-    url: str
-    platform: str | None = None
-    category: str | None = None
+from utility.types import ExtractedLink
 
 
 # Return extracted text and links together so the service can normalize the
@@ -123,8 +115,7 @@ class PDFParser:
 
                 # urlsplit silently strips some control characters; reject them first.
                 if any(
-                    char.isspace() or ord(char) < 32 or ord(char) == 127
-                    for char in uri
+                    char.isspace() or ord(char) < 32 or ord(char) == 127 for char in uri
                 ):
                     continue
 
