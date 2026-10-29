@@ -55,9 +55,9 @@ def test_create_normalizes_and_commits_document_and_all_links(context, make_pdf)
     assert response.created_at is not None
     assert [(link.platform, link.url) for link in response.links] == [
         (
-            "github.com",
+            "github",
             urls[0],
-        ), ("github.com", urls[1]), ("portfolio.example", urls[3]),
+        ), ("github", urls[1]), ("portfolio", urls[3]),
     ]
     assert len({link.id for link in response.links}) == 3
 

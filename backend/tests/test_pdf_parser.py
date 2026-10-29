@@ -22,9 +22,9 @@ def test_multiple_links_custom_domains_and_case_sensitive_deduplication(make_pdf
     parsed = PDFParser(BytesIO(make_pdf(urls=urls))).parse()
 
     assert [(link.platform, link.url) for link in parsed.links] == [
-        ("github.com", urls[0]), ("github.com", urls[2]),
-        ("portfolio.example", urls[4]), ("portfolio.example", urls[5]),
-        ("tel.example", urls[6]),
+        ("github", urls[0]), ("github", urls[2]),
+        ("portfolio", urls[4]), ("portfolio", urls[5]),
+        ("tel", urls[6]),
     ]
     assert parsed.content == "First page\n\nSecond page"
 
@@ -44,16 +44,16 @@ def test_malformed_and_non_web_urls_are_ignored(make_pdf, url):
     assert parsed.links == []
 
 
-@pytest.mark.parametrize("url, hostname", [
-    ("https://Example.COM:8443/Case", "example.com"),
+@pytest.mark.parametrize("url, platform", [
+    ("https://Example.COM:8443/Case", "example"),
     ("http://127.0.0.1/path", "127.0.0.1"),
     ("https://[2001:db8::1]/path", "2001:db8::1"),
-    ("https://b\u00fccher.example/path", "xn--bcher-kva.example"),
+    ("https://b\u00fccher.example/path", "xn--bcher-kva"),
 ])
-def test_normalized_hostnames_preserve_original_urls(make_pdf, url, hostname):
+def test_normalized_platforms_preserve_original_urls(make_pdf, url, platform):
     link = PDFParser(BytesIO(make_pdf(urls=(url,)))).parse().links[0]
 
-    assert link.platform == hostname
+    assert link.platform == platform
     assert link.url == url
 
 
