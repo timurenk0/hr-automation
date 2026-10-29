@@ -41,7 +41,10 @@ def _validate_and_normalize_hostname(hostname: str) -> str:
         ):
             raise ValueError("Invalid hostname")
 
-        return hostname
+        match = re.search(
+            r"(?:https?://)?(?:www\.)?([^./:]+)\.[a-z]{2,}", hostname, re.I
+        )
+        return match.group(1) if match else None
 
 
 class PDFParser:
@@ -185,3 +188,7 @@ class PDFParser:
         except PdfReadError as error:
             # Some PDF corruption appears only when pages are extracted.
             raise PDFInvalidError() from error
+
+
+# parser = PDFParser("data/cv.pdf").parse()
+# print(parser.links)

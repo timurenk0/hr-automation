@@ -1,5 +1,5 @@
 from typing import Any
-from adapters.apify.apify_actor_runner import ApifyActorRunner
+from .apify_actor_runner import ApifyActorRunner
 
 # REVIEW WHICH FIELDS TO FETCH FROM LINKEDIN
 # RUNNING THIS FILE WILL CREATE A FILE "output.json" WHERE ALL THESE
@@ -18,7 +18,7 @@ fields_to_fetch = [
 ]
 
 
-class HarvestApiScraper:
+class HarvestApiLinkedInScraper:
     ACTOR_NAME = "harvestapi/linkedin-profile-scraper"
 
     def __init__(self, runner: ApifyActorRunner):

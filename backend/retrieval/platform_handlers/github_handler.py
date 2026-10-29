@@ -43,11 +43,18 @@ async def fetch_repo(username: str, repo_name: str):
     repo_readme_response.raise_for_status()
     repo_readme_data = repo_readme_response.content.decode("utf-8")
 
-    repo_languages_response = requests.get(
-        f"{API_URL}/repos/{username}/{repo_name}/languages"
-    )
-    repo_languages_response.raise_for_status()
-    repo_languages_data = repo_languages_response.json()
+    repo_languages_data = {}
+
+    try:
+        repo_languages_response = requests.get(
+            f"{API_URL}/repos/{username}/{repo_name}/languages",
+            timeout=10,
+        )
+        repo_languages_response.raise_for_status()
+        repo_languages_data = repo_languages_response.json()
+
+    except requests.RequestException as e:
+        print(f"Could not fetch languages for " f"{username}/{repo_name}: {e}")
 
     return {
         "languages": repo_languages_data,
