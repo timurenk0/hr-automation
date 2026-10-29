@@ -1,15 +1,19 @@
 from collections.abc import Generator
+from functools import lru_cache
 
-from sqlalchemy import create_engine
+from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from core.config import get_settings
 
 # Use postgresql+psycopg://user:password@host:5432/database in DATABASE_URL.
-# Connections are opened on first use, rather than when this module is imported.
-engine = create_engine(get_settings().database_url, pool_pre_ping=True)
+# Load configuration and create the engine only when a request needs a session.
+@lru_cache
+def get_engine() -> Engine:
+    return create_engine(get_settings().database_url, pool_pre_ping=True)
 
-SessionLocal = sessionmaker(bind=engine, autoflush=False)
+
+SessionLocal = sessionmaker(autoflush=False)
 
 
 class Base(DeclarativeBase):
@@ -27,5 +31,5 @@ def get_db() -> Generator[Session, None, None]:
 
     Closing the session also rolls back any uncommitted transaction.
     """
-    with SessionLocal() as session:
+    with SessionLocal(bind=get_engine()) as session:
         yield session

@@ -1,5 +1,5 @@
 from io import BytesIO
-from uuid import UUID, uuid4, NAMESPACE_DNS
+from uuid import UUID
 
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -14,8 +14,6 @@ from pdf.repository import PDFRepository
 from pdf.schemas import PDFDocumentRead
 from utility.text_normalizer import normalize_text
 
-from utility.temp_links_storage import add_item
-
 
 class PDFService:
     """Coordinate extraction and persistence using a request-scoped repository."""
@@ -24,19 +22,6 @@ class PDFService:
     # writes share that session and this service can control the transaction.
     def __init__(self, repository: PDFRepository):
         self.repository = repository
-
-    def save_document(self, filename: str, pdf_bytes: bytes):
-        if not filename.strip():
-            raise PDFInvalidFilenameError()
-        if not pdf_bytes:
-            raise PDFEmptyUploadError()
-
-        parsed = PDFParser(BytesIO(pdf_bytes)).parse()
-
-        uuid = uuid4()
-        item = {"links": [link.url for link in parsed.links], "filename": filename}
-        add_item(uuid, item)
-        return
 
     # Take the upload's filename and bytes, extract and save its content and
     # links, then return a response schema after the transaction commits.
@@ -53,7 +38,7 @@ class PDFService:
         parsed = PDFParser(BytesIO(pdf_bytes)).parse()
 
         # Normalize extracted text and turn each extracted link into a child
-        # record. Keep original URLs and normalized hostnames from the parser;
+        # record. Keep original URLs and platform identifiers from the parser;
         # empty content and an empty link list are valid results.
         document = PDFDocument(
             filename=filename,

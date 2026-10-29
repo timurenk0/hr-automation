@@ -45,6 +45,8 @@ def test_malformed_and_non_web_urls_are_ignored(make_pdf, url):
 
 
 @pytest.mark.parametrize("url, platform", [
+    ("https://GitHub.COM/Alice", "github"),
+    ("https://www.linkedin.com/in/alice", "linkedin"),
     ("https://Example.COM:8443/Case", "example"),
     ("http://127.0.0.1/path", "127.0.0.1"),
     ("https://[2001:db8::1]/path", "2001:db8::1"),

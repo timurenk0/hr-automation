@@ -62,8 +62,6 @@ def upload_pdf(
         if not pdf_bytes:
             raise PDFEmptyUploadError()
 
-        service.save_document(pdf.filename, pdf_bytes)
-
         return PDFDocumentRead.model_validate(
             service.create_document(pdf.filename, pdf_bytes)
         )

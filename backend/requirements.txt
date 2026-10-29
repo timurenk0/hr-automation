@@ -5,6 +5,7 @@ psycopg[binary]
 alembic
 pytest
 httpx
+apify-client==2.4.0
 pydantic-settings
 python-dotenv
 pyright[nodejs]==1.1.411

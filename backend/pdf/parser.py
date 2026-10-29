@@ -21,7 +21,7 @@ class ExtractData:
 
 
 # Take the hostname from urlsplit(), validate it, and return a consistent value
-# for grouping links: GitHub.COM becomes github.com, including in platform.
+# for grouping links: GitHub.COM becomes the platform identifier github.
 def _validate_and_normalize_hostname(hostname: str) -> str:
 
     try:
@@ -83,7 +83,7 @@ class PDFParser:
             raise PDFInvalidError() from error
 
     # Read one page's clickable link annotations and return valid HTTP(S) URLs
-    # with normalized hostnames. Document-wide deduplication happens in parse().
+    # with platform identifiers. Document-wide deduplication happens in parse().
     def extract_links(self, page_object) -> list[ExtractedLink]:
         links = []
         annotations = page_object.get("/Annots")
@@ -139,7 +139,7 @@ class PDFParser:
                     continue
 
                 # Preserve the URL exactly as extracted, including path casing;
-                # store its normalized hostname separately as platform.
+                # store its platform identifier separately.
                 links.append(ExtractedLink(url=str(uri), platform=platform))
             except PdfReadError:
                 # A broken individual annotation does not invalidate the PDF.
@@ -188,7 +188,3 @@ class PDFParser:
         except PdfReadError as error:
             # Some PDF corruption appears only when pages are extracted.
             raise PDFInvalidError() from error
-
-
-# parser = PDFParser("data/cv.pdf").parse()
-# print(parser.links)

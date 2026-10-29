@@ -1,9 +1,7 @@
 from typing import Any
-from .apify_actor_runner import ApifyActorRunner
+from scraper.adapters.apify.apify_actor_runner import ApifyActorRunner
 
-# REVIEW WHICH FIELDS TO FETCH FROM LINKEDIN
-# RUNNING THIS FILE WILL CREATE A FILE "output.json" WHERE ALL THESE
-# FIELDS CAN BE FOUND
+# Review these candidate fields before projecting LinkedIn results.
 fields_to_fetch = [
     "location???",
     "industry",

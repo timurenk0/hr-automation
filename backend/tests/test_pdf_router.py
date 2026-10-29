@@ -3,8 +3,8 @@ from datetime import datetime, timezone
 from io import BytesIO
 import logging
 from types import SimpleNamespace
-from unittest.mock import Mock
-from uuid import uuid4
+from unittest.mock import Mock, patch
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import UploadFile
@@ -34,7 +34,7 @@ def context(monkeypatch):
         created_at=datetime.now(timezone.utc),
         links=[PDFLinkRead(
             id=uuid4(),
-            platform="github.com",
+            platform="github",
             url="https://github.com/Alice",
         )],
     )
@@ -318,6 +318,133 @@ def test_real_dependency_chain_uses_injected_session(context, monkeypatch):
     ).status_code == 201
     session.commit.assert_not_called()
     session.close.assert_not_called()
+
+
+@pytest.fixture
+def persisted_context(context, monkeypatch, tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from core.database import Base, get_db
+    from pdf.dependencies import get_pdf_service
+    from utility import temp_links_storage
+
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'uploads.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    Base.metadata.create_all(engine)
+    legacy = {"legacy-id": {"filename": "legacy.pdf", "links": []}}
+    monkeypatch.setattr(temp_links_storage, "storage", legacy)
+
+    def get_test_db():
+        with Session(engine, autoflush=False) as session:
+            yield session
+
+    context.app.dependency_overrides.pop(get_pdf_service)
+    context.app.dependency_overrides[get_db] = get_test_db
+
+    try:
+        yield context, engine
+    finally:
+        engine.dispose()
+
+
+def test_upload_parses_once_and_returns_persisted_ids(persisted_context, make_pdf):
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+
+    from pdf.models import PDFDocument, PDFLink
+    from pdf.parser import PDFParser
+
+    context, engine = persisted_context
+    legacy = context.client.get("/api/pdf-parsed").json()
+    urls = ("HTTPS://GitHub.COM/Alice", "https://github.com/Alice",
+            "https://www.linkedin.com/in/alice")
+
+    with (
+        patch("pdf.service.PDFParser", wraps=PDFParser) as parser,
+        patch.object(PDFParser, "parse", autospec=True, side_effect=PDFParser.parse) as parse,
+    ):
+        response = context.client.post(
+            "/api/upload-pdf",
+            files={"pdf": ("cv.pdf", make_pdf(urls=urls), "application/pdf")},
+        )
+
+    assert response.status_code == 201
+    parser.assert_called_once()
+    parse.assert_called_once()
+    payload = response.json()
+    assert set(payload) == {"id", "filename", "content", "created_at", "links"}
+    assert [(link["platform"], link["url"]) for link in payload["links"]] == [
+        ("github", urls[0]), ("linkedin", urls[2]),
+    ]
+
+    with Session(engine) as session:
+        document = session.get(PDFDocument, UUID(payload["id"]))
+        assert document is not None
+        assert document.filename == "cv.pdf"
+        assert document.content == payload["content"]
+        links = list(session.scalars(select(PDFLink)))
+        assert {str(link.id) for link in links} == {
+            link["id"] for link in payload["links"]
+        }
+        assert len(links) == 2
+        assert all(link.document_id == document.id for link in links)
+
+    assert context.client.get(f"/api/pdf/{payload['id']}").json() == payload
+    assert context.client.get("/api/pdf-parsed").json() == legacy
+    assert context.uploads and all(upload.file.closed for upload in context.uploads)
+
+
+@pytest.mark.parametrize("failure_point, expected_status, expected_code", [
+    ("links", 500, "PDF_PERSISTENCE_FAILED"),
+    ("commit", 500, "PDF_PERSISTENCE_FAILED"),
+    ("unavailable", 503, "PDF_DATABASE_UNAVAILABLE"),
+])
+def test_upload_database_failure_leaves_no_temporary_or_partial_document(
+    persisted_context, make_pdf, monkeypatch,
+    failure_point, expected_status, expected_code,
+):
+    from sqlalchemy import event, func, select
+    from sqlalchemy.exc import IntegrityError, OperationalError
+    from sqlalchemy.orm import Session
+
+    from pdf.models import PDFDocument, PDFLink
+
+    context, engine = persisted_context
+    legacy = context.client.get("/api/pdf-parsed").json()
+    failure_type = OperationalError if failure_point == "unavailable" else IntegrityError
+    failure = failure_type("INSERT", {}, Exception("private database error"))
+
+    if failure_point == "links":
+        def fail_link_insert(conn, cursor, statement, parameters, execution_context, many):
+            if statement.startswith("INSERT INTO pdf_links"):
+                raise failure
+
+        event.listen(engine, "before_cursor_execute", fail_link_insert)
+    else:
+        monkeypatch.setattr(Session, "commit", Mock(side_effect=failure))
+
+    response = context.client.post(
+        "/api/upload-pdf",
+        files={"pdf": ("cv.pdf", make_pdf(urls=("https://github.com/Alice",)),
+                       "application/pdf")},
+    )
+
+    assert response.status_code == expected_status
+    assert set(response.json()) == {"error"}
+    assert set(response.json()["error"]) == {"code", "message", "details"}
+    assert response.json()["error"]["code"] == expected_code
+    assert response.json()["error"]["details"] == []
+    assert "private database error" not in response.text
+    assert context.client.get("/api/pdf-parsed").json() == legacy
+
+    with Session(engine) as session:
+        for model in (PDFDocument, PDFLink):
+            assert session.scalar(select(func.count()).select_from(model)) == 0
+
+    assert context.uploads and all(upload.file.closed for upload in context.uploads)
 
 
 def test_file_read_failure_propagates_and_upload_is_closed(context):

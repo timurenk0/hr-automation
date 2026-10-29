@@ -4,12 +4,6 @@ from typing import Any
 from scraper.scraper import Scraper
 from utility.types import ExtractedLink
 
-from scraper.adapters.apify.harvestapi_linkedin_scraper import HarvestApiLinkedInScraper
-from scraper.adapters.apify.apify_actor_runner import ApifyActorRunner
-from scraper.adapters.github_scraper import GithubScraper
-
-from pdf.parser import PDFParser
-
 
 @dataclass(frozen=True, slots=True)
 class ScraperContext:
@@ -62,26 +56,3 @@ class LinkScraperService:
         )
 
         return [result for batch in batches for result in batch]
-
-
-apify = HarvestApiLinkedInScraper(
-    ApifyActorRunner("REDACTED")
-)
-github = GithubScraper()
-service = LinkScraperService(
-    ScraperContext(
-        scrapers={"linkedin": apify, "github": github}, fallback_scraper=apify
-    )
-)
-
-parser = PDFParser("data/cv2.pdf")
-links = parser.parse().links
-
-
-def main():
-    result = asyncio.run(service.scrape_links(links))
-    print(result)
-
-
-if __name__ == "__main__":
-    main()

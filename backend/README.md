@@ -1,1 +1,29 @@
-Backend logic:
+# Backend
+
+Use Python 3.12 (as in the Docker image). From `backend/`, install dependencies
+with `python -m pip install -r requirements.txt`, then run
+`python -m pytest tests -q`. Pyright is included in the requirements; run
+`pyright --pythonpath .venv/bin/python .` with your environment active.
+
+Configure `DATABASE_URL` using the repository root `.env.example` as a template.
+PDF uploads use `PDFService.create_document()` to parse once, persist the
+document and links in one transaction, and return their persisted UUIDs. Uploads
+no longer populate temporary link storage. `GET /api/pdf-parsed` still exposes
+the existing legacy in-memory store; it is not a database document listing.
+
+LinkedIn scraping uses the optional `APIFY_TOKEN` environment variable through
+the existing application settings. `ApifyActorRunner()` loads it only when a run
+is requested, and raises `ApifyConfigurationError` if configuration or the token
+is missing. PDF uploads and application imports do not need an Apify token.
+Explicit token injection into the runner remains supported. Tokens are masked
+in settings representations and are never included in configuration errors.
+
+The Apify credential previously embedded in source must be treated as
+compromised: revoke it and issue a replacement before any live use. Removing it
+from the current source does not remove it from Git history. Store only the
+replacement in your environment or untracked `.env`; never commit a real token.
+
+`apify-client==2.4.0` is pinned for Python 3.12. Its Actor call returns a dictionary
+with `defaultDatasetId`; dataset fetching continues to use the existing HTTP
+request. Tests mock external providers and do not run paid Actors or GitHub API
+requests.

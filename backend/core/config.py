@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     )
 
     database_url: str = Field(min_length=1, repr=False)
+    apify_token: SecretStr | None = Field(default=None, repr=False)
 
 
 # @lru_cache remembers a functions's return value so repeated calls with the same
