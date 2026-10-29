@@ -36,3 +36,14 @@ class PDFDocumentRead(BaseModel):
     content: str
     created_at: datetime
     links: list[PDFLinkRead]
+
+
+class PDFDocumentSummary(BaseModel):
+    """Persisted document metadata and links, excluding extracted text."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    filename: str
+    created_at: datetime
+    links: list[PDFLinkRead]

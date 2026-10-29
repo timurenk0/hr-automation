@@ -2,7 +2,7 @@ from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, load_only, selectinload
 
 from pdf.exceptions import translate_database_error
 from pdf.models import PDFDocument, PDFLink
@@ -52,6 +52,25 @@ class PDFRepository:
 
         try:
             return self.session.scalars(statement).one_or_none()
+        except SQLAlchemyError as error:
+            raise translate_database_error(error) from error
+
+    def list_documents(self) -> list[PDFDocument]:
+        """Load document summaries and links without fetching extracted text."""
+        statement = (
+            select(PDFDocument)
+            .options(
+                load_only(
+                    PDFDocument.id, PDFDocument.filename, PDFDocument.created_at,
+                    raiseload=True,
+                ),
+                selectinload(PDFDocument.links),
+            )
+            .order_by(PDFDocument.created_at.desc(), PDFDocument.id.desc())
+        )
+
+        try:
+            return list(self.session.scalars(statement))
         except SQLAlchemyError as error:
             raise translate_database_error(error) from error
 

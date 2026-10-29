@@ -1,0 +1,149 @@
+# PDF schema migrations
+
+Run all commands below from `backend/`, using the existing virtual environment.
+Alembic reads `DATABASE_URL` through `core.config.get_settings()` (environment or
+the repository root `.env`). The URL belongs there, never in `alembic.ini` or a
+revision file. Install `requirements.txt` first if needed. No migration runs
+during application startup.
+
+The baseline revision is `0001_pdf_baseline`. It uses the existing `Base.metadata`
+and PDF models, without importing the application, parser, or scraping providers.
+Future model changes require reviewed revisions; `create_all()` is only used by
+isolated tests, not as an application migration mechanism.
+
+## Fresh PostgreSQL database
+
+Point `DATABASE_URL` at the intended empty database, then run:
+
+```bash
+.venv/bin/alembic upgrade head
+.venv/bin/alembic current
+.venv/bin/alembic check
+```
+
+The first command creates `pdf_documents`, `pdf_links`, and `alembic_version`.
+It does not create the PostgreSQL database itself. From the repository root,
+the equivalent migration command for the existing Compose backend is:
+
+```bash
+docker compose exec backend alembic upgrade head
+```
+
+## Existing tables created before Alembic
+
+Do not run the baseline upgrade against existing PDF tables. Do not drop or
+recreate them, and do not stamp merely because both table names exist. Back up
+the database using your normal backup procedure before adopting migrations.
+
+First inspect the revision state and generate the exact baseline SQL for review:
+
+```bash
+.venv/bin/alembic current
+.venv/bin/alembic upgrade 0001_pdf_baseline --sql > /tmp/pdf-baseline.sql
+```
+
+The SQL generation command is offline and does not alter the database. If
+`current` already reports a revision, investigate that history before stamping.
+An unknown revision is not a reason to overwrite migration history.
+
+Inspect the actual target database using the same configured URL. This command
+only reads schema metadata and does not print connection credentials:
+
+```bash
+.venv/bin/python - <<'PY'
+from pprint import pprint
+from sqlalchemy import inspect
+from core.database import get_engine
+
+inspector = inspect(get_engine())
+for table in ("pdf_documents", "pdf_links"):
+    print(table)
+    pprint(inspector.get_columns(table))
+    pprint(inspector.get_pk_constraint(table))
+    pprint(inspector.get_foreign_keys(table))
+    pprint(inspector.get_unique_constraints(table))
+    pprint(inspector.get_indexes(table))
+PY
+```
+
+Compare the output with `/tmp/pdf-baseline.sql` and the baseline revision. Verify
+all of the following, including the primary keys, which Alembic autogeneration
+does not reliably compare:
+
+- `pdf_documents`: `id UUID PRIMARY KEY`, `filename TEXT`, `content TEXT`,
+  `created_at TIMESTAMP WITH TIME ZONE DEFAULT now()`; every column is NOT NULL.
+- `pdf_links`: `id UUID PRIMARY KEY`, `document_id UUID`, `platform VARCHAR(50)`,
+  `url TEXT`; every column is NOT NULL.
+- Both UUID primary keys use application-side `uuid4` defaults in the ORM, with
+  **no database UUID default**. No other column has a server default except
+  `created_at`. Do not add a UUID extension or `gen_random_uuid()` default.
+- `pdf_links.document_id` references `pdf_documents.id` with `ON DELETE CASCADE`.
+  ORM `back_populates`, `delete-orphan`, and `passive_deletes` behavior stays in
+  the existing models; the foreign key supplies database-level deletion.
+- `uq_pdf_links_source` uniquely constrains `(document_id, platform, url)`.
+- `ix_pdf_links_document_id` is a nonunique index on `document_id`. PostgreSQL
+  also supplies the indexes backing the primary keys and unique constraint.
+
+Then run the read-only metadata comparison below on this baseline version of the
+models. It checks types, nullability, foreign keys, indexes, unique constraints,
+and server defaults, and ignores unrelated tables. This supports the manual
+inspection; review both before stamping.
+
+```bash
+.venv/bin/python - <<'PY'
+from pprint import pprint
+from alembic.autogenerate import compare_metadata
+from alembic.migration import MigrationContext
+from core.database import Base, get_engine
+from pdf import models
+
+def include_object(obj, name, type_, reflected, compare_to):
+    return type_ != "table" or name in {"pdf_documents", "pdf_links"}
+
+with get_engine().connect() as connection:
+    context = MigrationContext.configure(connection, opts={
+        "compare_type": True,
+        "compare_server_default": True,
+        "include_object": include_object,
+    })
+    differences = compare_metadata(context, Base.metadata)
+    pprint(differences)
+    if differences:
+        raise SystemExit("Schema differs: investigate before stamping.")
+PY
+```
+
+Only after the comparison returns `[]` **and** manual inspection confirms
+equivalence, mark the baseline as already applied:
+
+```bash
+.venv/bin/alembic stamp 0001_pdf_baseline
+.venv/bin/alembic current
+.venv/bin/alembic check
+.venv/bin/alembic upgrade head
+```
+
+Stamping records the revision in `alembic_version`; it does not repair tables or
+apply the baseline DDL. Any mismatch must be investigated and reconciled with a
+reviewed, data-preserving change before adopting this baseline. Never hide a
+mismatch by stamping. After adoption, use `alembic upgrade head` normally for
+future migrations. Future revisions can be prepared with
+`.venv/bin/alembic revision --autogenerate -m "describe the schema change"` and
+must be reviewed before application. `downgrade base` deletes PDF tables and data
+and is suitable only for disposable databases, not the adoption procedure.
+
+## Verification
+
+The offline migration test runs without PostgreSQL. The PostgreSQL tests cover
+fresh upgrades, model equivalence, downgrade/re-upgrade, verified legacy-schema
+stamping without data loss, uploads/listing, uniqueness, foreign keys, and cascade
+deletion. They use a unique temporary schema per test and remove that schema
+afterward. Use a dedicated test database and an account allowed to create schemas:
+
+```bash
+PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:5432/test-db' \
+  .venv/bin/python -m pytest tests/test_pdf_migrations.py -q
+```
+
+Without `PDF_TEST_DATABASE_URL`, the four PostgreSQL tests explicitly skip;
+they never fall back to the application's `DATABASE_URL`.

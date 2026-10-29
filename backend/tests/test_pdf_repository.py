@@ -117,3 +117,76 @@ def test_duplicate_link_failure_can_be_rolled_back_by_the_caller(session):
 
     assert repository.get_by_id(document.id) is None
     assert repository.get_links_by_document_id(document.id) == []
+
+
+def test_list_orders_documents_loads_links_in_batches_and_omits_text(session):
+    from datetime import datetime, timedelta, timezone
+    from uuid import UUID
+
+    from sqlalchemy import event, inspect
+
+    from pdf.models import PDFDocument, PDFLink
+    from pdf.repository import PDFRepository
+    from pdf.schemas import PDFDocumentSummary
+
+    now = datetime.now(timezone.utc)
+    for number in range(1, 5):
+        session.add(PDFDocument(
+            id=UUID(int=number), filename=f"cv-{number}.pdf", content="private text",
+            created_at=now if number < 4 else now - timedelta(days=1),
+            links=[] if number == 2 else [
+                PDFLink(platform="github", url=f"https://github.com/user{number}")
+            ],
+        ))
+    session.commit()
+    session.expunge_all()
+    statements = []
+
+    def record_query(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    engine = session.get_bind()
+    event.listen(engine, "before_cursor_execute", record_query)
+    try:
+        documents = PDFRepository(session).list_documents()
+        assert all("content" in inspect(document).unloaded for document in documents)
+        session.close()
+        summaries = [PDFDocumentSummary.model_validate(document) for document in documents]
+    finally:
+        event.remove(engine, "before_cursor_execute", record_query)
+
+    assert [document.id.int for document in summaries] == [3, 2, 1, 4]
+    assert summaries[1].links == []
+    assert summaries[0].links[0].platform == "github"
+    assert len(statements) == 2
+    assert all("pdf_documents.content" not in statement for statement in statements)
+    assert all("content" not in document.model_dump() for document in summaries)
+
+
+def test_list_empty_database(session):
+    from pdf.repository import PDFRepository
+
+    assert PDFRepository(session).list_documents() == []
+
+
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_list_translates_database_errors_without_committing(unavailable):
+    from unittest.mock import Mock
+
+    from sqlalchemy.exc import OperationalError
+
+    from pdf.exceptions import PDFDatabaseUnavailableError
+    from pdf.repository import PDFRepository
+
+    session = Mock(spec=Session)
+    kind = OperationalError if unavailable else IntegrityError
+    failure = kind("SELECT private query", {}, Exception("private database error"))
+    session.scalars.side_effect = failure
+
+    with pytest.raises(
+        PDFDatabaseUnavailableError if unavailable else PDFPersistenceError
+    ) as caught:
+        PDFRepository(session).list_documents()
+
+    assert caught.value.__cause__ is failure
+    session.commit.assert_not_called()

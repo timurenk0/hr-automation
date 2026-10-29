@@ -27,3 +27,17 @@ replacement in your environment or untracked `.env`; never commit a real token.
 with `defaultDatasetId`; dataset fetching continues to use the existing HTTP
 request. Tests mock external providers and do not run paid Actors or GitHub API
 requests.
+
+`GET /api/pdf` returns a top-level array of persisted document summaries with
+`id`, `filename`, `created_at`, and `links` (each link has `id`, `platform`, and
+`url`). It returns `[]` for an empty database. Extracted `content` remains on the
+upload and document-detail responses and is omitted from listing queries and
+responses. Documents are ordered by `created_at DESC, id DESC`; links are loaded
+in batches. Listing neither parses PDFs nor calls scraping providers, and does
+not read the legacy store.
+
+Use explicit Alembic commands to initialize or update the PostgreSQL schema.
+See [migration setup and existing-database adoption](migrations/README.md) for
+exact commands, baseline verification, and safe stamping instructions. Existing
+tables must be inspected and confirmed equivalent before stamping; application
+startup does not create tables or run migrations.

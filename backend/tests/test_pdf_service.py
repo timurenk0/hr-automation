@@ -249,3 +249,25 @@ def test_commit_database_errors_are_translated_with_cause_and_rollback(
     assert caught.value.__cause__ is original
     assert not session.in_transaction()
     assert_no_records(session)
+
+
+def test_list_summaries_uses_saved_data_without_parsing(context, make_pdf, monkeypatch):
+    service, _, session = context
+    assert service.list_documents() == []
+    saved = service.create_document(
+        "cv.pdf", make_pdf(urls=("https://www.linkedin.com/in/alice",)),
+    )
+    session.expunge_all()
+    parser = Mock(side_effect=AssertionError("Listing must not parse PDFs"))
+    monkeypatch.setattr("pdf.service.PDFParser", parser)
+
+    summaries = service.list_documents()
+    session.close()
+
+    assert len(summaries) == 1
+    assert summaries[0].id == saved.id
+    assert summaries[0].filename == saved.filename
+    assert summaries[0].created_at == saved.created_at
+    assert summaries[0].links == saved.links
+    assert "content" not in summaries[0].model_dump()
+    parser.assert_not_called()

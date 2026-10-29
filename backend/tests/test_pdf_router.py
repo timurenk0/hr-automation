@@ -41,6 +41,7 @@ def context(monkeypatch):
     service = Mock(spec=PDFService)
     service.create_document.return_value = response
     service.get_document.return_value = response
+    service.list_documents.return_value = []
     original_overrides = app.dependency_overrides.copy()
     app.dependency_overrides[get_pdf_service] = lambda: service
     uploads = []
@@ -189,9 +190,12 @@ def test_successful_and_missing_lookup(context):
     assert context.client.get(f"/api/pdf/{uuid4()}").status_code == 404
 
 
-def test_invalid_and_missing_uuid(context):
+def test_invalid_uuid_and_collection_trailing_slash(context):
     assert context.client.get("/api/pdf/not-a-uuid").status_code == 422
-    assert context.client.get("/api/pdf/").status_code == 404
+    response = context.client.get("/api/pdf/", follow_redirects=False)
+    assert response.status_code == 307
+    assert response.headers["location"].endswith("/api/pdf")
+    assert context.client.get("/api/pdf/").json() == []
     context.service.get_document.assert_not_called()
 
 
@@ -224,7 +228,7 @@ def validation_error():
     ),
     (lambda: RuntimeError("private-document-text"), 500, "INTERNAL_ERROR"),
 ])
-@pytest.mark.parametrize("operation", ["upload", "lookup"])
+@pytest.mark.parametrize("operation", ["upload", "lookup", "list"])
 def test_safe_error_mapping(context, caplog, error_factory, expected, code, operation):
     with caplog.at_level(logging.ERROR, logger="core.exception_handlers"):
         if operation == "upload":
@@ -235,9 +239,12 @@ def test_safe_error_mapping(context, caplog, error_factory, expected, code, oper
             )
 
             assert all(upload.file.closed for upload in context.uploads)
-        else:
+        elif operation == "lookup":
             context.service.get_document.side_effect = error_factory()
             response = context.client.get(f"/api/pdf/{uuid4()}")
+        else:
+            context.service.list_documents.side_effect = error_factory()
+            response = context.client.get("/api/pdf")
 
     assert response.status_code == expected
     assert response.json()["error"]["code"] == code
@@ -260,7 +267,7 @@ def test_safe_error_mapping(context, caplog, error_factory, expected, code, oper
         )
 
 
-@pytest.mark.parametrize("operation", ["upload", "lookup"])
+@pytest.mark.parametrize("operation", ["upload", "lookup", "list"])
 def test_invalid_service_response_is_internal_failure(context, operation):
     if operation == "upload":
         context.service.create_document.return_value = {"id": "bad"}
@@ -268,9 +275,12 @@ def test_invalid_service_response_is_internal_failure(context, operation):
             "/api/upload-pdf",
             files={"pdf": ("cv.pdf", b"pdf", "application/pdf")},
         )
-    else:
+    elif operation == "lookup":
         context.service.get_document.return_value = {"id": "bad"}
         response = context.client.get(f"/api/pdf/{uuid4()}")
+    else:
+        context.service.list_documents.return_value = [{"id": "bad"}]
+        response = context.client.get("/api/pdf")
 
     assert response.status_code == 500
     assert response.json()["error"]["code"] == "INTERNAL_ERROR"
@@ -289,10 +299,11 @@ def test_registration_and_health(context):
 
     assert counts["POST", "/upload-pdf"] + counts["POST", "/api/upload-pdf"] == 1
     assert counts["GET", "/pdf/{document_id}"] + counts["GET", "/api/pdf/{document_id}"] == 1
+    assert counts["GET", "/pdf"] + counts["GET", "/api/pdf"] == 1
     assert counts["GET", "/health"] + counts["GET", "/api/health"] == 1
     assert context.client.get("/api/health").json() == {"status": "OK"}
     assert set(context.app.openapi()["paths"]) >= {
-        "/api/upload-pdf", "/api/pdf/{document_id}", "/api/health",
+        "/api/upload-pdf", "/api/pdf", "/api/pdf/{document_id}", "/api/health",
     }
 
 
@@ -395,6 +406,47 @@ def test_upload_parses_once_and_returns_persisted_ids(persisted_context, make_pd
     assert context.client.get(f"/api/pdf/{payload['id']}").json() == payload
     assert context.client.get("/api/pdf-parsed").json() == legacy
     assert context.uploads and all(upload.file.closed for upload in context.uploads)
+
+
+def test_list_returns_database_summaries_and_ignores_legacy_storage(
+    persisted_context, make_pdf, monkeypatch,
+):
+    from pdf.schemas import PDFDocumentSummary
+
+    context, _ = persisted_context
+    assert context.client.get("/api/pdf").json() == []
+    saved = context.client.post(
+        "/api/upload-pdf",
+        files={"pdf": ("cv.pdf", make_pdf(urls=("https://github.com/Alice",)),
+                       "application/pdf")},
+    ).json()
+    monkeypatch.setattr(
+        "pdf.service.PDFParser", Mock(side_effect=AssertionError("Unexpected parsing")),
+    )
+
+    response = context.client.get("/api/pdf")
+
+    assert response.status_code == 200
+    expected = {key: value for key, value in saved.items() if key != "content"}
+    assert response.json() == [expected]
+    assert context.client.get("/api/pdf").json() == [expected]
+    assert PDFDocumentSummary.model_validate(expected).id == UUID(saved["id"])
+    assert context.client.get("/api/pdf-parsed").json() == {
+        "legacy-id": {"filename": "legacy.pdf", "links": []},
+    }
+
+
+def test_list_openapi_uses_dedicated_schema_without_content(context):
+    schema = context.app.openapi()
+    response_schema = schema["paths"]["/api/pdf"]["get"]["responses"]["200"][
+        "content"
+    ]["application/json"]["schema"]
+
+    assert response_schema["type"] == "array"
+    assert response_schema["items"]["$ref"].endswith("/PDFDocumentSummary")
+    assert set(schema["components"]["schemas"]["PDFDocumentSummary"]["properties"]) == {
+        "id", "filename", "created_at", "links",
+    }
 
 
 @pytest.mark.parametrize("failure_point, expected_status, expected_code", [

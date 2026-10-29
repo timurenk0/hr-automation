@@ -11,7 +11,7 @@ from pdf.exceptions import (
 from pdf.models import PDFDocument, PDFLink
 from pdf.parser import PDFParser
 from pdf.repository import PDFRepository
-from pdf.schemas import PDFDocumentRead
+from pdf.schemas import PDFDocumentRead, PDFDocumentSummary
 from utility.text_normalizer import normalize_text
 
 
@@ -83,3 +83,10 @@ class PDFService:
         # Copy the loaded values into a schema that remains usable after the
         # request's database session closes.
         return PDFDocumentRead.model_validate(document)
+
+    def list_documents(self) -> list[PDFDocumentSummary]:
+        """Return saved document summaries with their persisted link IDs."""
+        return [
+            PDFDocumentSummary.model_validate(document)
+            for document in self.repository.list_documents()
+        ]

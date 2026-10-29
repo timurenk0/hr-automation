@@ -16,7 +16,7 @@ from pdf.exceptions import (
     PDFUnsupportedMediaTypeError,
     PDFUploadTooLargeError,
 )
-from pdf.schemas import PDFDocumentRead
+from pdf.schemas import PDFDocumentRead, PDFDocumentSummary
 from pdf.service import PDFService
 from utility.temp_links_storage import get_items
 
@@ -67,6 +67,17 @@ def upload_pdf(
         )
     finally:
         pdf.file.close()
+
+
+@router.get(
+    "/pdf",
+    response_model=list[PDFDocumentSummary],
+    responses=error_responses(PDFDatabaseUnavailableError, PDFPersistenceError),
+)
+def list_pdfs(
+    service: Annotated[PDFService, Depends(get_pdf_service)],
+) -> list[PDFDocumentSummary]:
+    return service.list_documents()
 
 
 @router.get(
