@@ -8,3 +8,9 @@ class ApifyConfigurationError(ApplicationError):
 
     def __init__(self):
         super().__init__(self.message)
+
+
+class InvalidLinkSelectionError(ApplicationError):
+    status_code = 422
+    code = "INVALID_LINK_SELECTION"
+    message = "Select a nonempty list of links belonging to this PDF document."

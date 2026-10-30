@@ -51,14 +51,14 @@ payload. Caller-supplied timestamps do not override the database write order.
 
 The repository never commits, rolls back, or creates sessions. The caller must
 commit successful operations and roll back failures. SQLAlchemy errors propagate
-to the caller; future application services can map them to controlled errors.
+to the caller; the document service maps them to existing controlled storage errors.
 Only `error_code` is stored, never an exception object or traceback.
 
 `scraper.schemas` defines the future request/result/document contracts and reuses
 `core.exception_handlers.ErrorBody`. Requests accept omitted/null link IDs, reject
 empty lists, validate UUIDs, and deduplicate IDs in input order. No schema queries
 the database. `supported` must be provided by later URL-aware classification; it
-is not inferred from platform. No scraping routes or orchestration are installed.
+is not inferred from platform. No scraping routes are installed.
 
 Example direct LinkedIn payload in `data`, with provider `linkedin_apify`:
 
@@ -159,12 +159,113 @@ Converting codes to response messages remains an application-layer concern.
 The unused `LinkScraperService`/`ScraperContext` grouping prototype was retired:
 it selected by platform label, had a fallback, and paired records positionally.
 The legacy adapter `.scrape(urls)` methods remain available, but callers needing
-link association must use `.execute(targets)`. Slice 5 will coordinate persisted
-links, cached outcomes, provider batches, transaction ownership, and response
-mapping; none of that application orchestration is implemented here.
+link association must use `.execute(targets)`. `ScrapeDocumentService` now
+coordinates persisted links, caching, provider batches, transaction ownership,
+and response mapping as described below. HTTP wiring remains for Slice 6.
 
 All provider interactions in these tests are mocked:
 
 ```bash
 .venv/bin/python -m pytest tests/test_provider_registry.py tests/test_github_provider.py tests/test_linkedin_provider.py tests/test_apify_provider_runner.py tests/test_provider_isolation.py tests/test_scraper_configuration.py -q
+```
+
+## Document orchestration
+
+`ScrapeDocumentService` exposes two asynchronous application operations:
+
+```python
+await service.scrape_document(document_id, link_ids=None, refresh=False)
+await service.get_document_results(document_id)
+```
+
+Both return `ScrapeDocumentResponse`, with detached typed result objects. Public
+URLs and platform strings come from the saved PDF links. Provider identifiers
+come from registry classification and are saved separately in scraping rows.
+The service has no FastAPI request/response objects or route dependencies.
+
+Construct it with a session factory and registry. The factory must return a
+fresh synchronous SQLAlchemy session each time. For example, a later application
+dependency can use the existing cached engine and sessionmaker:
+
+```python
+from core.database import SessionLocal, get_engine
+from scraper.provider_registry import ProviderRegistry
+from scraper.service import ScrapeDocumentService
+
+service = ScrapeDocumentService(
+    session_factory=lambda: SessionLocal(bind=get_engine()),
+    registry=ProviderRegistry(),
+)
+```
+
+No engine is created by the service. Its optional `pdf_repository_factory` and
+`result_repository_factory` constructor arguments allow tests to substitute
+repositories while retaining the same session lifecycle.
+
+The operation has three phases:
+
+1. **Read:** open a session, verify the document, load deterministically ordered
+   links, validate the complete selection, batch-load saved results, and build
+   detached metadata/payload snapshots. Close the session and its read transaction.
+2. **Execute:** group uncached supported targets by provider and execute groups
+   sequentially, with one adapter call per group. No database session or
+   transaction remains open while awaiting providers. Providers receive only
+   `ScrapeTarget` objects, never repositories or sessions.
+3. **Persist:** open a new session, upsert every changed result through the
+   existing repository, build typed results from the returned database values,
+   and commit once. Any failure rolls the transaction back and raises a storage
+   error. A response is returned only after commit succeeds.
+
+Cache-only operations and read-only retrieval do not open a write session or
+commit. A write failure never becomes a provider outcome. Existing
+`PDFPersistenceError`/`PDFDatabaseUnavailableError` and their database-error
+classification are reused for this PDF-document operation. Missing documents use
+`PDFNotFoundError`; invalid selections use `InvalidLinkSelectionError` (422).
+
+Omitted/null IDs select all links in repository order (`platform`, then UUID).
+Explicit IDs are deduplicated in request order. Empty lists, unknown IDs, or IDs
+belonging to another document reject the whole operation before any provider or
+write runs. Empty documents return an empty result list.
+
+A supported link's cache is reusable when `data is not None` and `scraped_at is
+not None`, including `{}` and retained data after a failed or skipped attempt.
+The saved latest status, error, and timestamps are returned unchanged; reusing
+an older successful payload does not mark the latest attempt successful. Rows
+without a valid successful payload/timestamp are retried. Refresh forces execution
+of every selected supported link. Failed refreshes retain the database's last
+successful payload and timestamp through the repository's atomic upsert.
+
+Unsupported POST targets are recorded as `skipped` with `UNSUPPORTED_URL` and a
+null provider, preserving prior successful data. Read-only retrieval never writes
+skips: it reports current URL support and the saved state, or `not_scraped` with
+null payload/error/timestamps when no row exists. It never calls providers.
+
+Provider outcomes are accepted only for planned UUIDs and the correct provider.
+They are never associated by list position. Missing, malformed, or duplicate
+outcomes become controlled per-link failures; duplicate outcome UUIDs are
+ambiguous even when repeated records appear identical. Unexpected UUIDs are
+ignored. Successful data must be a JSON-serializable object, and failed outcomes
+must contain a known controlled code with no failed payload. Other links can
+still succeed if one link or provider group fails. Cancellation propagates.
+
+`scraper.error_mapping.stored_error_body()` maps known codes to the existing
+`ErrorBody` schema with fixed messages and empty details. Legacy `TIMEOUT` and
+`RATE_LIMITED` codes remain readable. Unknown stored codes become a generic
+controlled error; raw unknown strings are never echoed as response messages or
+codes. Existing provider diagnostics avoid exception messages and secrets.
+
+Concurrent requests can both observe an uncached link and execute a provider.
+There are no cross-phase locks or in-flight request coalescing. Atomic upserts
+retain one row per link; the latest serialized database write determines the
+latest attempt, and failed writes preserve successful data already in the
+database. Cache hits are not rewritten and reflect the read-phase snapshot,
+which can become stale before the response. Deleting a document during provider
+work can cause a foreign-key storage failure; the entire write phase rolls back.
+Further concurrency hardening is deferred rather than adding queues or locks.
+
+Focused tests use mocked providers and the existing disposable PostgreSQL fixture:
+
+```bash
+PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:5432/test-db' \
+  .venv/bin/python -m pytest tests/test_scrape_document_service.py tests/test_scrape_document_service_postgres.py -q
 ```
