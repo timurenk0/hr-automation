@@ -48,9 +48,12 @@ See [scraping persistence](scraper/README.md) for the schema, atomic upsert and
 retention rules, example payloads, and the provider contract. `ProviderRegistry`
 classifies validated URLs and resolves the existing GitHub/LinkedIn adapters;
 their `.execute(targets)` methods return outcomes identified by saved link UUIDs.
-LinkedIn results match by `linkedinUrl`, never by record position. No scraping
-HTTP routes are wired yet. `ScrapeDocumentService` exposes async scraping and
+LinkedIn results match by `linkedinUrl`, never by record position.
+`ScrapeDocumentService` exposes async scraping and
 read-only results operations, reusing cached payloads and coordinating providers
 between separate read and write sessions. Session and repository factories are
-injected; FastAPI dependency and route wiring remain for Slice 6. See the scraping
-guide for cache semantics, storage errors, and concurrent-request limitations.
+injected through `scraper/dependencies.py`. `POST /api/pdf/{document_id}/scrape`
+awaits scraping and persistence; `GET` on the same path reads saved results
+without provider execution or writes. Both use the existing typed response and
+error contracts. See the scraping guide for request examples, dependency
+overrides, cache semantics, storage errors, and operational limitations.
