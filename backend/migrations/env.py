@@ -6,6 +6,7 @@ from sqlalchemy import create_engine, pool
 from core.config import get_settings
 from core.database import Base
 from pdf import models
+from scraper import models as scraper_models
 
 
 config = context.config

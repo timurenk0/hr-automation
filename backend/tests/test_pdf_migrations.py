@@ -21,6 +21,7 @@ from pdf.models import PDFDocument, PDFLink
 
 BACKEND = Path(__file__).resolve().parents[1]
 BASELINE = "0001_pdf_baseline"
+HEAD = "0002_scrape_results"
 
 
 def migration_config(connection) -> Config:
@@ -28,29 +29,6 @@ def migration_config(connection) -> Config:
     config.attributes["connection"] = connection
 
     return config
-
-
-@pytest.fixture
-def postgres_engine():
-    url = os.environ.get("PDF_TEST_DATABASE_URL")
-    if not url:
-        pytest.skip("Set PDF_TEST_DATABASE_URL to run isolated PostgreSQL migration tests")
-
-    schema = f"pdf_test_{uuid4().hex}"
-    admin = sa.create_engine(url, connect_args={"connect_timeout": 5})
-    engine = sa.create_engine(url, connect_args={
-        "options": f"-csearch_path={schema}", "connect_timeout": 5,
-    })
-    with admin.begin() as connection:
-        connection.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
-
-    try:
-        yield engine
-    finally:
-        engine.dispose()
-        with admin.begin() as connection:
-            connection.exec_driver_sql(f'DROP SCHEMA "{schema}" CASCADE')
-        admin.dispose()
 
 
 def test_offline_baseline_uses_configuration_without_application_side_effects(tmp_path):
@@ -72,6 +50,9 @@ with (
 sql = output.getvalue()
 assert 'CREATE TABLE pdf_documents' in sql
 assert 'CREATE TABLE pdf_links' in sql
+assert 'CREATE TABLE scrape_results' in sql
+assert 'JSONB' in sql
+assert 'ck_scrape_results_status' in sql
 assert 'TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL' in sql
 assert 'ON DELETE CASCADE' in sql
 assert 'uq_pdf_links_source' in sql
@@ -79,7 +60,8 @@ assert 'ix_pdf_links_document_id' in sql
 assert 'UUID NOT NULL' in sql
 assert 'main' not in sys.modules
 assert 'pdf.parser' not in sys.modules
-assert not any(name.startswith('scraper') for name in sys.modules)
+assert 'scraper.service' not in sys.modules
+assert not any(name.startswith('scraper.adapters') for name in sys.modules)
 """
     result = subprocess.run(
         [sys.executable, "-c", script, str(BACKEND / "alembic.ini")],
@@ -93,14 +75,14 @@ assert not any(name.startswith('scraper') for name in sys.modules)
     assert result.stdout == ""
 
 
-def test_postgres_baseline_matches_models_and_round_trips(postgres_engine):
+def test_postgres_head_matches_models_and_round_trips(postgres_engine):
     with postgres_engine.begin() as connection:
         config = migration_config(connection)
         command.upgrade(config, "head")
         inspector = sa.inspect(connection)
 
         assert set(inspector.get_table_names()) == {
-            "pdf_documents", "pdf_links", "alembic_version",
+            "pdf_documents", "pdf_links", "scrape_results", "alembic_version",
         }
         for table in ("pdf_documents", "pdf_links"):
             columns = inspector.get_columns(table)
@@ -148,13 +130,17 @@ def test_postgres_cli_uses_application_configuration(postgres_engine, tmp_path):
         assert result.returncode == 0, result.stderr
 
     with postgres_engine.connect() as connection:
-        assert MigrationContext.configure(connection).get_current_revision() == BASELINE
+        assert MigrationContext.configure(connection).get_current_revision() == HEAD
 
 
 def test_existing_equivalent_postgres_schema_can_be_stamped_without_data_loss(
     postgres_engine,
 ):
-    Base.metadata.create_all(postgres_engine)
+    Base.metadata.create_all(
+        postgres_engine, tables=[
+            Base.metadata.tables["pdf_documents"], Base.metadata.tables["pdf_links"],
+        ],
+    )
     document_id, link_id = uuid4(), uuid4()
     with Session(postgres_engine) as session:
         session.add(PDFDocument(
@@ -165,14 +151,18 @@ def test_existing_equivalent_postgres_schema_can_be_stamped_without_data_loss(
 
     with postgres_engine.begin() as connection:
         context = MigrationContext.configure(
-            connection, opts={"compare_type": True, "compare_server_default": True},
+            connection, opts={
+                "compare_type": True, "compare_server_default": True,
+                "include_object": lambda obj, name, type_, reflected, compare_to:
+                    type_ != "table" or name in {"pdf_documents", "pdf_links"},
+            },
         )
         assert compare_metadata(context, Base.metadata) == []
         config = migration_config(connection)
         command.stamp(config, BASELINE)
         command.upgrade(config, "head")
         command.check(config)
-        assert MigrationContext.configure(connection).get_current_revision() == BASELINE
+        assert MigrationContext.configure(connection).get_current_revision() == HEAD
 
     with Session(postgres_engine) as session:
         document = session.get(PDFDocument, document_id)

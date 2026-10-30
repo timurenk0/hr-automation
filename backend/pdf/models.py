@@ -1,10 +1,14 @@
 from datetime import datetime
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 from sqlalchemy import DateTime, ForeignKey, String, Text, UniqueConstraint, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from core.database import Base
+
+if TYPE_CHECKING:
+    from scraper.models import ScrapeResult
 
 # follow the parser's output structure.
 
@@ -47,3 +51,10 @@ class PDFLink(Base):
 
     # just for python access to the parent object
     document: Mapped[PDFDocument] = relationship(back_populates="links")
+    scrape_result: Mapped["ScrapeResult | None"] = relationship(
+        back_populates="link", cascade="all, delete-orphan", passive_deletes=True,
+    )
+
+
+# Register the related models after definitions, allowing either import order.
+from scraper import models as scraper_models

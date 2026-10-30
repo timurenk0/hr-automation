@@ -1,0 +1,90 @@
+from datetime import datetime, timezone
+from uuid import uuid4
+
+from pydantic import ValidationError
+import pytest
+
+from core.exception_handlers import ErrorBody, ErrorResponse
+from scraper.schemas import (
+    ScrapeDocumentRequest, ScrapeDocumentResponse, ScrapeLinkResult, ScrapeStatus,
+)
+
+
+@pytest.mark.parametrize("body", [{}, {"link_ids": None}])
+def test_request_defaults_select_all_links(body):
+    request = ScrapeDocumentRequest.model_validate(body)
+
+    assert request.link_ids is None
+    assert request.refresh is False
+
+
+def test_empty_link_ids_are_rejected():
+    with pytest.raises(ValidationError, match="must not be empty"):
+        ScrapeDocumentRequest(link_ids=[])
+
+
+def test_link_ids_validate_and_deduplicate_in_order():
+    first, second = uuid4(), uuid4()
+    request = ScrapeDocumentRequest.model_validate({
+        "link_ids": [str(first), str(second), str(first), str(second)],
+        "refresh": True,
+    })
+
+    assert request.link_ids == [first, second]
+    assert request.refresh is True
+    with pytest.raises(ValidationError):
+        ScrapeDocumentRequest.model_validate({"link_ids": ["invalid-uuid"]})
+
+
+def test_never_scraped_response_has_no_persisted_attempt():
+    result = ScrapeLinkResult(
+        link_id=uuid4(), url="https://github.com/alice", platform="github",
+        supported=False, status=ScrapeStatus.NOT_SCRAPED,
+    )
+
+    assert result.supported is False
+    assert result.model_dump(mode="json")["status"] == "not_scraped"
+    assert result.data is result.error is result.attempted_at is result.scraped_at is None
+
+
+@pytest.mark.parametrize("status", list(ScrapeStatus))
+def test_public_status_values_serialize(status):
+    result = ScrapeLinkResult(
+        link_id=uuid4(), url="https://example.com", platform="example",
+        supported=False, status=status,
+    )
+
+    assert result.model_dump(mode="json")["status"] == status.value
+
+
+def test_payload_timestamps_and_existing_error_body_round_trip(linkedin_payload):
+    now = datetime(2026, 10, 30, 12, 0, tzinfo=timezone.utc)
+    error = ErrorBody(code="PROVIDER_UNAVAILABLE", message="Provider unavailable.")
+    result = ScrapeLinkResult(
+        link_id=uuid4(), url="https://www.linkedin.com/in/alice", platform="linkedin",
+        supported=True, status=ScrapeStatus.FAILED, data=linkedin_payload,
+        error=error, attempted_at=now, scraped_at=now,
+    )
+    response = ScrapeDocumentResponse(document_id=uuid4(), results=[result])
+    payload = response.model_dump(mode="json")
+
+    assert payload["results"][0]["data"] == linkedin_payload
+    assert payload["results"][0]["attempted_at"] == "2026-10-30T12:00:00Z"
+    assert payload["results"][0]["scraped_at"] == "2026-10-30T12:00:00Z"
+    assert payload["results"][0]["error"] == ErrorResponse(error=error).model_dump()["error"]
+    assert set(payload["results"][0]) == {
+        "link_id", "url", "platform", "supported", "status", "data", "error",
+        "attempted_at", "scraped_at",
+    }
+    assert ScrapeDocumentResponse.model_validate_json(response.model_dump_json()) == response
+
+
+@pytest.mark.parametrize("field", ["attempted_at", "scraped_at"])
+def test_response_rejects_naive_timestamps(field):
+    payload = {
+        "link_id": str(uuid4()), "url": "https://example.com", "platform": "example",
+        "supported": False, "status": "skipped", field: "2026-10-30T12:00:00",
+    }
+
+    with pytest.raises(ValidationError, match="timezone"):
+        ScrapeLinkResult.model_validate(payload)

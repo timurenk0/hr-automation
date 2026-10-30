@@ -41,3 +41,9 @@ See [migration setup and existing-database adoption](migrations/README.md) for
 exact commands, baseline verification, and safe stamping instructions. Existing
 tables must be inspected and confirmed equivalent before stamping; application
 startup does not create tables or run migrations.
+
+Scraping-result storage is defined in `scraper/models.py` and
+`scraper/repository.py`, with future API contracts in `scraper/schemas.py`.
+See [scraping persistence](scraper/README.md) for the schema, atomic upsert and
+retention rules, and example provider payloads. This foundation adds no scraping
+HTTP routes or provider execution.

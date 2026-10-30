@@ -1,4 +1,4 @@
-# PDF schema migrations
+# Database schema migrations
 
 Run all commands below from `backend/`, using the existing virtual environment.
 Alembic reads `DATABASE_URL` through `core.config.get_settings()` (environment or
@@ -21,7 +21,9 @@ Point `DATABASE_URL` at the intended empty database, then run:
 .venv/bin/alembic check
 ```
 
-The first command creates `pdf_documents`, `pdf_links`, and `alembic_version`.
+The first command creates `pdf_documents`, `pdf_links`, `scrape_results`, and
+`alembic_version`. The second revision, `0002_scrape_results`, adds scraping
+outcomes without altering existing PDF tables.
 It does not create the PostgreSQL database itself. From the repository root,
 the equivalent migration command for the existing Compose backend is:
 
@@ -119,8 +121,8 @@ equivalence, mark the baseline as already applied:
 ```bash
 .venv/bin/alembic stamp 0001_pdf_baseline
 .venv/bin/alembic current
-.venv/bin/alembic check
 .venv/bin/alembic upgrade head
+.venv/bin/alembic check
 ```
 
 Stamping records the revision in `alembic_version`; it does not repair tables or
@@ -145,5 +147,19 @@ PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:54
   .venv/bin/python -m pytest tests/test_pdf_migrations.py -q
 ```
 
-Without `PDF_TEST_DATABASE_URL`, the four PostgreSQL tests explicitly skip;
+Without `PDF_TEST_DATABASE_URL`, the four PostgreSQL tests in
+`test_pdf_migrations.py` explicitly skip;
 they never fall back to the application's `DATABASE_URL`.
+
+Scraping model, repository, and migration tests use the same disposable-schema
+fixture and environment variable. Run them with:
+
+```bash
+PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:5432/test-db' \
+  .venv/bin/python -m pytest tests/test_scrape_models.py tests/test_scrape_repository.py tests/test_scrape_schemas.py tests/test_scrape_migrations.py -q
+```
+
+For a database already at `0001_pdf_baseline`, use `.venv/bin/alembic upgrade head`
+to add `scrape_results`. Do not stamp the second revision to bypass its table
+creation. A downgrade to `0001_pdf_baseline` removes only scraping results; it
+retains PDF documents and links. Downgrade tests run only in disposable schemas.
