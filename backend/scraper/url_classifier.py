@@ -7,6 +7,7 @@ from urllib.parse import quote, unquote, urlsplit
 from scraper.scraper import ProviderId
 
 
+# These site routes can resemble owner names but do not identify scrape targets.
 GITHUB_ROUTES = frozenset({
     "about", "account", "apps", "blog", "business", "codespaces", "collections",
     "contact", "copilot", "customer-stories", "dashboard", "enterprise", "events",
@@ -19,14 +20,19 @@ GITHUB_ROUTES = frozenset({
 
 @dataclass(frozen=True, slots=True)
 class URLClassification:
+    # Canonical identity lets adapters match provider records to requested URLs;
+    # the original saved URL and platform label remain unchanged.
     provider: ProviderId
     kind: Literal["github_profile", "github_repository", "linkedin_profile"]
     canonical_url: str
     identity: str
 
 
+# Classify a saved or provider-returned URL; unsupported or unsafe URLs return None.
 def classify_url(url: str) -> URLClassification | None:
     """Recognize supported public resources without trusting stored platform labels."""
+    # Reject ambiguous syntax before parsing so different clients cannot interpret
+    # whitespace, backslashes, or malformed percent escapes differently.
     if not isinstance(url, str) or not url or "\\" in url:
         return None
     if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in url):
@@ -36,6 +42,8 @@ def classify_url(url: str) -> URLClassification | None:
 
     try:
         parsed = urlsplit(url)
+        # Only public HTTP(S) URLs on exact approved hosts are eligible. Credentials
+        # and nondefault ports must never influence downstream provider requests.
         if parsed.scheme not in {"http", "https"}:
             return None
         if parsed.username is not None or parsed.password is not None:
@@ -48,15 +56,20 @@ def classify_url(url: str) -> URLClassification | None:
         host = parsed.hostname
         if host not in {"github.com", "www.github.com", "linkedin.com", "www.linkedin.com"}:
             return None
+        # Validate the decoded path so escaped separators cannot bypass segment checks.
         path = unquote(parsed.path, errors="strict")
     except (ValueError, UnicodeError):
         return None
 
     if not path.startswith("/"):
         return None
+    # Ignore a single trailing slash; repeated or interior empty segments remain
+    # subject to validation. Queries and fragments do not identify the resource.
     parts = path[1:].removesuffix("/").split("/")
 
     if host in {"github.com", "www.github.com"}:
+        # GitHub targets have one owner segment and optionally one repository.
+        # Reserved site routes and invalid names must not reach the scraper.
         if len(parts) not in {1, 2}:
             return None
         owner = parts[0]
@@ -71,6 +84,8 @@ def classify_url(url: str) -> URLClassification | None:
         ):
             return None
 
+        # GitHub identities are case-insensitive; rebuild a canonical HTTPS URL
+        # from validated segments rather than forwarding arbitrary URL components.
         identity = "/".join(parts).lower()
         return URLClassification(
             provider="github",
@@ -78,8 +93,12 @@ def classify_url(url: str) -> URLClassification | None:
             canonical_url=f"https://github.com/{identity}", identity=identity,
         )
 
+    # The host allowlist leaves only LinkedIn here. Support personal profiles,
+    # excluding company, job, and other page types.
     if len(parts) != 2 or parts[0] != "in":
         return None
+    # Normalize equivalent Unicode spellings and casing for source matching,
+    # then encode the validated identity when rebuilding its canonical URL.
     identity = unicodedata.normalize("NFC", parts[1]).casefold()
     if not 1 <= len(identity) <= 100 or not all(
         char.isalnum() or char in "-_" for char in identity
