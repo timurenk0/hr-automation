@@ -80,7 +80,8 @@ links = parser.parse().links
 
 def main():
     result = asyncio.run(service.scrape_links(links))
-    print(result)
+    print(result[2].data)
+    print("fetched_repos_count:", len(result[1].data["profile"]["repos"]))
 
 
 if __name__ == "__main__":

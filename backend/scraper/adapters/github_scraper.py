@@ -1,91 +1,216 @@
 import asyncio
 import httpx
 from typing import Any
+import base64
+from urllib.parse import urlparse
 
 
+# Error handling here preserves error messages and returns them along with the result to not block the workflow
+# Errors are later returned in a separate "errors" field
 class GithubScraper:
-    def __init__(self):
+    __BASE_URL = "https://api.github.com"
+
+    def __init__(self, max_concurrency: int = 5, max_repos_per_profile: int = 10):
+        self.__MAX_CONCURRENCY = max_concurrency
+        self.__MAX_REPOS_PER_PROFILE = max_repos_per_profile
         pass
 
+    # Generic scrape method that takes links and scrapes them with one async client for concurrency
     async def scrape(self, links: list[str]) -> list[dict[str, Any]]:
-        results = []
+        semaphore = asyncio.Semaphore(self.__MAX_CONCURRENCY)
 
-        for link in links:
-            link_parts = link.rstrip("/").split("/")
-            username = link_parts[3]
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0)) as client:
+            tasks = [self.__scrape_link(client, link, semaphore) for link in links]
 
-            if len(link_parts) > 4:
-                repo_name = link_parts[4]
-                data = await self.__scrape_repo(username, repo_name)
-                result = {"mentioned_repo": data}
-            else:
-                data = await self.__scrape_profile(username)
-                result = {"profile": data}
+            return await asyncio.gather(*tasks)
 
-            results.append(result)
-
-        return results
-
-    @staticmethod
-    async def __scrape_repo(username: str, repo_name: str):
-        async with httpx.AsyncClient() as client:
-            response = await client.get(
-                f"https://api.github.com/repos/{username}/{repo_name}"
-            )
+    # Isolated result returning http response.
+    # Accepts is_json bool parameter (true by default)
+    # Made as an edge case for README response, as it is returned as plain text, not json
+    async def __get_result(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        semaphore: asyncio.Semaphore,
+        is_json: bool = True,
+    ) -> dict[str, Any]:
+        async with semaphore:
+            response = await client.get(url)
             response.raise_for_status()
-            repo_data = response.json()
+            return response.json() if is_json else response.text
 
-        async with httpx.AsyncClient() as client:
-            branch = repo_data["default_branch"]
+    async def __scrape_link(
+        self, client: httpx.AsyncClient, link: str, semaphore: asyncio.Semaphore
+    ) -> dict[str, Any]:
+        try:
+            parsed = urlparse(link)
+            parts = parsed.path.strip("/").split("/")
 
-            response = await client.get(
-                f"https://raw.githubusercontent.com/{username}/{repo_name}/{branch}/README.md"
-            )
-            response.raise_for_status()
-            readme_data = response.content.decode("utf-8")
+            if parsed.hostname not in {"github.com", "www.github.com"}:
+                raise ValueError("Invalid Github URl")
 
-        async with httpx.AsyncClient() as client:
-            response = await client.get(
-                f"https://api.github.com/repos/{username}/{repo_name}/languages"
-            )
-            response.raise_for_status()
-            language_data = response.json()
+            if not parts or not parts[0]:
+                raise ValueError("Missing Github username")
 
-        return {
+            username = parts[0]
+
+            # When repo name is present in the link, the parts length becomes greater
+            if len(parts) >= 2:
+                repo_name = parts[1]
+                data = await self.__scrape_repo(client, username, repo_name, semaphore)
+
+                return {"mentioned_repo": data}
+
+            data = await self.__scrape_profile(client, username, semaphore)
+
+            return {"profile": data}
+
+        except Exception as e:
+            return {"url": link, "error": str(e)}
+
+    async def __scrape_repo(
+        self,
+        client: httpx.AsyncClient,
+        username: str,
+        repo_name: str,
+        semaphore: asyncio.Semaphore,
+    ):
+        base = f"{self.__BASE_URL}/repos/{username}/{repo_name}"
+
+        repo_data = await self.__get_result(client, base, semaphore)
+
+        default_branch = repo_data["default_branch"]
+        print("Default branch:", default_branch)
+        print(
+            "Full readme url:",
+            f"https://raw.githubusercontent.com/{username}/{repo_name}/{default_branch}/README.md",
+        )
+
+        results = await asyncio.gather(
+            self.__get_result(client, f"{base}/languages", semaphore),
+            self.__get_result(
+                client,
+                f"https://raw.githubusercontent.com/{username}/{repo_name}/{default_branch}/README.md",
+                semaphore,
+                False,
+            ),
+            return_exceptions=True,
+        )
+
+        language_data, readme_data = results
+        errors = {}
+
+        if isinstance(language_data, Exception):
+            errors["languages"] = str(language_data)
+            language_data = {}
+
+        if isinstance(readme_data, Exception):
+            errors["readme"] = str(readme_data)
+            readme = ""
+        else:
+            readme = readme_data
+
+        result = {
             "languages": language_data,
             "topics": repo_data["topics"] or "",
-            "readme": readme_data or "",
+            "readme": readme,
         }
 
-    @staticmethod
-    async def __scrape_profile(username: str):
-        async with httpx.AsyncClient() as client:
-            response = await client.get(f"https://api.github.com/users/{username}")
-            response.raise_for_status()
-            profile_data = response.json()
+        if errors:
+            result["errors"] = errors
 
-        async with httpx.AsyncClient() as client:
-            response = await client.get(
-                f"https://api.github.com/users/{username}/repos"
-            )
-            response.raise_for_status()
-            repos_data = response.json()
+        return result
 
-        profile_data = {
-            "username": profile_data["login"],
-            "bio": profile_data["bio"],
-            "followers": profile_data["followers"],
-        }
+    async def __fetch_non_empty_repos(
+        self, client: httpx.AsyncClient, username: str, semaphore: asyncio.Semaphore
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        base = f"{self.__BASE_URL}/users/{username}"
+        repos = []
+        page = 1
+        per_page = 100
+        error = None
 
-        repos_data = [
-            {
-                "name": repo["name"],
-                "description": repo["description"] or "",
-                "stars": repo["stargazers_count"],
-                "language": repo["language"],
-                "topics": repo["topics"] or "",
+        while len(repos) < self.__MAX_REPOS_PER_PROFILE:
+            try:
+                async with semaphore:
+                    response = await client.get(
+                        f"{base}/repos",
+                        params={
+                            "per_page": per_page,
+                            "page": page,
+                            "sort": "pushed",
+                            "direction": "desc",
+                        },
+                    )
+                    response.raise_for_status()
+                    page_data = response.json()
+
+            except httpx.HTTPError as e:
+                error = str(e)
+                break
+
+            if not page_data:
+                break
+
+            for repo in page_data:
+                if repo.get("size", 0) == 0:
+                    continue
+
+                repos.append(
+                    {
+                        "name": repo["name"],
+                        "descrition": repo["description"] or "",
+                        "stars": repo["stargazers_count"],
+                        "language": repo["language"],
+                        "topics": repo["topics"] or [],
+                    }
+                )
+
+                if len(repos) >= self.__MAX_REPOS_PER_PROFILE:
+                    break
+
+            if len(page_data) < per_page:
+                break
+
+            page += 1
+
+        return repos, error
+
+    async def __scrape_profile(
+        self, client: httpx.AsyncClient, username: str, semaphore: asyncio.Semaphore
+    ):
+        base = f"{self.__BASE_URL}/users/{username}"
+        results = await asyncio.gather(
+            self.__get_result(client, base, semaphore),
+            self.__fetch_non_empty_repos(client, username, semaphore),
+            return_exceptions=True,
+        )
+
+        profile_data, repos_results = results
+        errors = {}
+
+        if isinstance(profile_data, Exception):
+            errors["profile"] = str(profile_data)
+            profile = None
+        else:
+            profile = {
+                "username": profile_data["login"],
+                "bio": profile_data["bio"],
+                "followers": profile_data["followers"],
             }
-            for repo in repos_data
-        ]
 
-        return {"user": profile_data, "repos": repos_data}
+        if isinstance(repos_results, Exception):
+            errors["repos"] = str(repos_results)
+            repos = []
+        else:
+            repos, repos_error = repos_results
+
+            if repos_error:
+                errors["repos"] = repos_error
+
+        result = {"profile": profile, "repos": repos}
+
+        if errors:
+            result["errors"] = errors
+
+        return result
