@@ -23,7 +23,7 @@ compromised: revoke it and issue a replacement before any live use. Removing it
 from the current source does not remove it from Git history. Store only the
 replacement in your environment or untracked `.env`; never commit a real token.
 
-`apify-client==2.4.0` is pinned for Python 3.12. Its Actor call returns a dictionary
+`apify-client==2.4.0` is pinned for Python 3.12. Its async Actor call returns a dictionary
 with `defaultDatasetId`; dataset fetching continues to use the existing HTTP
 request. Tests mock external providers and do not run paid Actors or GitHub API
 requests.
@@ -45,5 +45,8 @@ startup does not create tables or run migrations.
 Scraping-result storage is defined in `scraper/models.py` and
 `scraper/repository.py`, with future API contracts in `scraper/schemas.py`.
 See [scraping persistence](scraper/README.md) for the schema, atomic upsert and
-retention rules, and example provider payloads. This foundation adds no scraping
-HTTP routes or provider execution.
+retention rules, example payloads, and the provider contract. `ProviderRegistry`
+classifies validated URLs and resolves the existing GitHub/LinkedIn adapters;
+their `.execute(targets)` methods return outcomes identified by saved link UUIDs.
+LinkedIn results match by `linkedinUrl`, never by record position. No scraping
+HTTP routes or application orchestration are wired yet.

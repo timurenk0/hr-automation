@@ -80,3 +80,91 @@ Revision `0002_scrape_results` follows `0001_pdf_baseline`. From `backend/`, run
 `.venv/bin/alembic upgrade head`, then `.venv/bin/alembic check`. See the
 [migration guide](../migrations/README.md) for existing-database adoption and
 PostgreSQL verification commands. No provider calls are needed to test persistence.
+
+## Provider integration
+
+`ScrapeTarget(link_id, url)` and `ProviderOutcome` in `scraper.scraper` form the
+application-facing contract. `ScrapeProvider.execute(targets)` is asynchronous and
+returns one source-identified outcome per target, with provider `github` or
+`linkedin_apify`, status `succeeded`/`failed`, an unmodified payload dictionary on
+success, or a controlled error code on failure. It needs no database session,
+repository, FastAPI application, or HTTP request object.
+
+Construct `ProviderRegistry()` explicitly, or inject `github=` and
+`linkedin_apify=` test adapters. `classify(url)` returns a `URLClassification` or
+`None`; `resolve(classification)` returns the matching adapter or `None`. The
+registry has no execution fallback, global instance, or plugin discovery.
+Revalidate targets inside each adapter even after registry resolution.
+
+Classification accepts GitHub profiles/repositories and LinkedIn `/in/` profiles
+only. It validates scheme, exact host allowlists, credentials, default ports,
+path segments, resource-name syntax, and known reserved GitHub routes. Hostname
+casing, HTTP/HTTPS, optional `www`, default ports, trailing slashes, query
+parameters, and fragments canonicalize to an HTTPS resource URL. Encoded path
+segments are decoded once and validated, preventing encoded separators and dot
+traversal. Canonicalization is for provider requests only: persisted URLs and
+short platform identifiers are unchanged. Stored platform labels are never used
+for provider selection. No redirects are followed by the clients.
+
+`GithubScraper.execute()` validates each target and calls its existing
+`scrape([canonical_url])` method separately, retaining the existing sequential
+request behavior. The original profile/repository API requests and payloads are
+preserved. A failed target produces its own outcome and does not abort the rest.
+
+`HarvestApiLinkedInScraper.execute()` deduplicates canonical profile queries while
+retaining every requested link ID. It uses the same Actor and input mode as
+before. Results are indexed only by the validated top-level `linkedinUrl` field,
+which is part of the [Actor's documented output](https://apify.com/harvestapi/linkedin-profile-scraper).
+LinkedIn profile identifiers are case-insensitive, as described in
+[LinkedIn's public URL guidance](https://www.linkedin.com/help/linkedin/answer/a542685/manage-your-public-profile-url).
+The full returned dictionary remains the payload; nested experience, education,
+skills, summary, and other fields are not projected or normalized.
+
+Output ordering is irrelevant. Missing profiles receive `MISSING_PROVIDER_RESULT`;
+malformed or missing identities never get assigned by position. Well-identified
+profiles can still succeed in a partially malformed batch. Unrelated profiles
+are ignored. Identical duplicate records coalesce; conflicting records for the
+same identity produce `AMBIGUOUS_PROVIDER_RESULT` for all requested links with
+that identity. Distinct persisted links pointing to the same profile each receive
+an outcome with their own link ID. Identified error records are failures rather
+than successful profile data. Redirected/renamed identities are not guessed.
+
+`ApifyActorRunner` now uses `ApifyClientAsync` from the unchanged declared and
+installed `apify-client==2.4.0`. Actor calls return a dictionary containing
+`defaultDatasetId`; see the [versioned SDK implementation](https://github.com/apify/apify-client-python/blob/v2.4.0/src/apify_client/clients/resource_clients/actor.py).
+Only successful Actor runs proceed to dataset retrieval. The existing async HTTP
+dataset request remains in place, with a validated dataset ID, a 30-second HTTP
+timeout, and redirects disabled. Actor runtime/wait limits are 300 seconds, with
+a 330-second outer wait limit and no SDK retries. Cancellation propagates.
+Settings and the masked token are loaded on execution, not import/construction;
+the optional explicit-token constructor remains supported. Actor log streaming
+is disabled. Empty/invalid credentials become a controlled provider failure.
+
+Provider codes use the existing uppercase identifier convention:
+
+- `MISSING_CREDENTIALS`
+- `PROVIDER_TIMEOUT`
+- `PROVIDER_UNAVAILABLE`
+- `RESOURCE_NOT_FOUND`
+- `INVALID_PROVIDER_RESPONSE`
+- `MISSING_PROVIDER_RESULT`
+- `AMBIGUOUS_PROVIDER_RESULT`
+- `UNSUPPORTED_URL`
+
+Outcomes do not contain exception objects or API `ErrorBody` values. Unexpected
+errors produce safe diagnostics containing the exception class and function/line
+frames, without messages, locals, source lines, request payloads, or secrets.
+Converting codes to response messages remains an application-layer concern.
+
+The unused `LinkScraperService`/`ScraperContext` grouping prototype was retired:
+it selected by platform label, had a fallback, and paired records positionally.
+The legacy adapter `.scrape(urls)` methods remain available, but callers needing
+link association must use `.execute(targets)`. Slice 5 will coordinate persisted
+links, cached outcomes, provider batches, transaction ownership, and response
+mapping; none of that application orchestration is implemented here.
+
+All provider interactions in these tests are mocked:
+
+```bash
+.venv/bin/python -m pytest tests/test_provider_registry.py tests/test_github_provider.py tests/test_linkedin_provider.py tests/test_apify_provider_runner.py tests/test_provider_isolation.py tests/test_scraper_configuration.py -q
+```

@@ -1,17 +1,54 @@
-import asyncio
-import httpx
 from typing import Any
 
+import httpx
+
+from scraper.provider_errors import ProviderErrorCode, failed_outcome, provider_error_code
+from scraper.scraper import ProviderOutcome, ScrapeTarget
+from scraper.url_classifier import classify_url
 
 class GithubScraper:
     def __init__(self):
         pass
 
+    async def execute(self, targets: list[ScrapeTarget]) -> list[ProviderOutcome]:
+        outcomes = []
+
+        for target in targets:
+            classification = classify_url(target.url)
+            if classification is None or classification.provider != "github":
+                outcomes.append(failed_outcome(
+                    target, "github", ProviderErrorCode.UNSUPPORTED_URL,
+                ))
+                continue
+
+            try:
+                results = await self.scrape([classification.canonical_url])
+                if (
+                    not isinstance(results, list) or len(results) != 1
+                    or not isinstance(results[0], dict)
+                ):
+                    outcomes.append(failed_outcome(
+                        target, "github", ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
+                    ))
+                else:
+                    outcomes.append(ProviderOutcome(
+                        target.link_id, "github", "succeeded", results[0],
+                    ))
+            except Exception as error:
+                outcomes.append(failed_outcome(
+                    target, "github", provider_error_code(error, "github"),
+                ))
+
+        return outcomes
+
     async def scrape(self, links: list[str]) -> list[dict[str, Any]]:
         results = []
 
         for link in links:
-            link_parts = link.rstrip("/").split("/")
+            classification = classify_url(link)
+            if classification is None or classification.provider != "github":
+                raise ValueError("Unsupported GitHub resource URL.")
+            link_parts = classification.canonical_url.split("/")
             username = link_parts[3]
 
             if len(link_parts) > 4:

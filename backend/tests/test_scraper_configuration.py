@@ -42,7 +42,7 @@ def forbid_pdf_reads(event, args):
 sys.addaudithook(forbid_pdf_reads)
 with (
     patch('pypdf.PdfReader', side_effect=AssertionError('PDF parsed during import')),
-    patch('apify_client.ApifyClient', side_effect=AssertionError('Apify initialized during import')),
+    patch('apify_client.ApifyClientAsync', side_effect=AssertionError('Apify initialized during import')),
     patch('httpx.AsyncClient', side_effect=AssertionError('HTTP client initialized during import')),
     patch('socket.socket.connect', side_effect=AssertionError('Network access during import')),
     patch('sqlalchemy.create_engine', side_effect=AssertionError('Engine created during import')),
@@ -78,7 +78,7 @@ def test_runner_construction_does_not_load_settings_or_create_client(monkeypatch
     settings = Mock(side_effect=AssertionError("Settings loaded during construction"))
     client = Mock(side_effect=AssertionError("Client created during construction"))
     monkeypatch.setattr(apify_actor_runner, "get_settings", settings)
-    monkeypatch.setattr(apify_actor_runner, "ApifyClient", client)
+    monkeypatch.setattr(apify_actor_runner, "ApifyClientAsync", client)
 
     HarvestApiLinkedInScraper(ApifyActorRunner())
 
@@ -94,7 +94,7 @@ def test_missing_apify_token_fails_only_on_linkedin_request(monkeypatch, token):
     )
     monkeypatch.setattr(apify_actor_runner, "get_settings", Mock(return_value=settings))
     client = Mock()
-    monkeypatch.setattr(apify_actor_runner, "ApifyClient", client)
+    monkeypatch.setattr(apify_actor_runner, "ApifyClientAsync", client)
     scraper = HarvestApiLinkedInScraper(ApifyActorRunner())
 
     assert asyncio.run(scraper.scrape([])) == []
@@ -127,9 +127,9 @@ def test_linkedin_uses_configured_token_and_fetches_actor_dataset(
     settings_loader = Mock(return_value=settings)
     monkeypatch.setattr(apify_actor_runner, "get_settings", settings_loader)
     client = Mock()
-    client.actor.return_value.call.return_value = {"defaultDatasetId": "dataset-123"}
+    client.actor.return_value.call = AsyncMock(return_value={"status": "SUCCEEDED", "defaultDatasetId": "dataset-123"})
     client_factory = Mock(return_value=client)
-    monkeypatch.setattr(apify_actor_runner, "ApifyClient", client_factory)
+    monkeypatch.setattr(apify_actor_runner, "ApifyClientAsync", client_factory)
     response = Mock()
     response.json.return_value = [{"name": "Alice"}]
     http_client = AsyncMock()
@@ -141,12 +141,12 @@ def test_linkedin_uses_configured_token_and_fetches_actor_dataset(
 
     assert asyncio.run(scraper.scrape(urls)) == [{"name": "Alice"}]
 
-    client_factory.assert_called_once_with(token)
+    client_factory.assert_called_once_with(token, max_retries=0, timeout_secs=30)
     client.actor.assert_called_once_with(HarvestApiLinkedInScraper.ACTOR_NAME)
-    client.actor.return_value.call.assert_called_once_with(run_input={
+    client.actor.return_value.call.assert_awaited_once_with(run_input={
         "profileScraperMode": "Profile details no email ($4 per 1k)",
         "queries": urls,
-    })
+    }, timeout_secs=300, wait_secs=300, logger=None)
     http_client.get.assert_awaited_once_with(
         "https://api.apify.com/v2/datasets/dataset-123/items",
         params={"format": "json"},
@@ -163,8 +163,8 @@ def test_linkedin_uses_configured_token_and_fetches_actor_dataset(
 @pytest.mark.parametrize("run_result", [None, {}])
 def test_missing_actor_dataset_fails_before_fetching(monkeypatch, run_result):
     client = Mock()
-    client.actor.return_value.call.return_value = run_result
-    monkeypatch.setattr(apify_actor_runner, "ApifyClient", Mock(return_value=client))
+    client.actor.return_value.call = AsyncMock(return_value=run_result)
+    monkeypatch.setattr(apify_actor_runner, "ApifyClientAsync", Mock(return_value=client))
     http_client = Mock()
     monkeypatch.setattr(apify_actor_runner.httpx, "AsyncClient", http_client)
 
