@@ -32,7 +32,7 @@ def profile_response(request):
     if request.url.path.endswith("/repos"):
         return httpx.Response(200, json=[{
             "name": "project", "description": "Example", "stargazers_count": 3,
-            "language": "Python", "topics": ["api"],
+            "language": "Python", "topics": ["api"], "size": 10,
         }])
     return httpx.Response(200, json={"login": "alice", "bio": "Developer", "followers": 12})
 
@@ -47,9 +47,14 @@ def test_profile_keeps_existing_payload_and_target_identity(github_http, github_
     assert result.status == "succeeded"
     assert result.data == github_profile_payload
     assert result.error_code is None
-    assert [str(request.url) for request in calls] == [
+    assert sorted(str(request.url.copy_with(query=None)) for request in calls) == sorted([
         "https://api.github.com/users/alice", "https://api.github.com/users/alice/repos",
-    ]
+    ])
+    repo_request = next(request for request in calls if request.url.path.endswith("/repos"))
+    assert dict(repo_request.url.params) == {
+        "per_page": "100", "page": "1", "sort": "pushed", "direction": "desc",
+    }
+    assert all(value == 15.0 for request in calls for value in request.extensions["timeout"].values())
 
 
 def test_repository_keeps_existing_payload(github_http, github_repo_payload):
@@ -67,11 +72,12 @@ def test_repository_keeps_existing_payload(github_http, github_repo_payload):
     assert result.status == "succeeded"
     assert result.link_id == target.link_id
     assert result.data == github_repo_payload
-    assert [str(request.url) for request in calls] == [
+    assert str(calls[0].url) == "https://api.github.com/repos/alice/project"
+    assert sorted(str(request.url) for request in calls) == sorted([
         "https://api.github.com/repos/alice/project",
         "https://raw.githubusercontent.com/alice/project/main/README.md",
         "https://api.github.com/repos/alice/project/languages",
-    ]
+    ])
 
 
 @pytest.mark.parametrize("failure, expected_code", [
@@ -123,7 +129,11 @@ def test_invalid_targets_never_invoke_scraper(monkeypatch, url):
     scrape.assert_not_awaited()
 
 
-@pytest.mark.parametrize("payload", [None, [], ["invalid"], [{}, {}]])
+@pytest.mark.parametrize("payload", [
+    None, [], ["invalid"], [{}, {}],
+    [{"url": "https://github.com/alice", "error": "sensitive-test-value"}],
+    [{"errors": {"profile": "sensitive-test-value"}}],
+])
 def test_invalid_scraper_response_is_controlled(monkeypatch, payload):
     scraper = GithubScraper()
     monkeypatch.setattr(scraper, "scrape", AsyncMock(return_value=payload))
@@ -190,3 +200,168 @@ def test_scrape_empty_or_invalid_batch_makes_no_requests(monkeypatch, links):
             asyncio.run(GithubScraper().scrape(links))
     else:
         assert asyncio.run(GithubScraper().scrape(links)) == []
+
+
+@pytest.mark.parametrize("limit", [None, 2])
+def test_profile_filters_empty_repos_paginates_and_respects_limit(github_http, limit):
+    def repo(name, size):
+        return {"name": name, "size": size, "description": "Example",
+                "stargazers_count": 3, "language": "Python", "topics": ["api"]}
+
+    def handler(request):
+        if not request.url.path.endswith("/repos"):
+            return profile_response(request)
+        if request.url.params["page"] == "1":
+            payload = [repo(f"empty-{index}", 0) for index in range(99)] + [repo("first", 1)]
+        else:
+            payload = [repo(f"next-{index}", 1) for index in range(20)]
+        return httpx.Response(200, json=payload)
+
+    calls = github_http(handler)
+    scraper = GithubScraper() if limit is None else GithubScraper(max_repos_per_profile=limit)
+    result = asyncio.run(scraper.execute([ScrapeTarget(uuid4(), "https://github.com/alice")]))[0]
+
+    assert result.status == "succeeded"
+    assert result.data is not None
+    repositories = result.data["profile"]["repos"]
+    expected_limit = 10 if limit is None else limit
+    assert [repo["name"] for repo in repositories] == ["first"] + [
+        f"next-{index}" for index in range(expected_limit - 1)
+    ]
+    assert all(repo["description"] == "Example" and "descrition" not in repo for repo in repositories)
+    pages = [request.url.params["page"] for request in calls if request.url.path.endswith("/repos")]
+    assert pages == ["1", "2"]
+
+
+@pytest.mark.parametrize("url, failing_path, failure, expected_code", [
+    ("https://github.com/alice", "/users/alice/repos", "timeout", "PROVIDER_TIMEOUT"),
+    ("https://github.com/alice/project", "/repos/alice/project", 404, "RESOURCE_NOT_FOUND"),
+    ("https://github.com/alice/project", "/repos/alice/project/languages", 500, "PROVIDER_UNAVAILABLE"),
+    ("https://github.com/alice/project", "/alice/project/main/README.md", 404, "RESOURCE_NOT_FOUND"),
+    ("https://github.com/alice/project", "/alice/project/main/README.md", "timeout", "PROVIDER_TIMEOUT"),
+])
+def test_subrequest_failure_never_becomes_successful_payload(
+    github_http, url, failing_path, failure, expected_code, caplog,
+):
+    def handler(request):
+        if request.url.path == failing_path:
+            if failure == "timeout":
+                raise httpx.ReadTimeout("sensitive-test-value", request=request)
+            return httpx.Response(failure, json={"message": "sensitive-test-value"})
+        if request.url.host == "raw.githubusercontent.com":
+            return httpx.Response(200, text="# Project")
+        if request.url.path.endswith("/languages"):
+            return httpx.Response(200, json={"Python": 1234})
+        if request.url.path == "/repos/alice/project":
+            return httpx.Response(200, json={"default_branch": "main", "topics": ["api"]})
+        return profile_response(request)
+
+    github_http(handler)
+    target = ScrapeTarget(uuid4(), url)
+    outcome = asyncio.run(GithubScraper().execute([target]))[0]
+
+    assert outcome.link_id == target.link_id
+    assert outcome.status == "failed"
+    assert outcome.error_code == expected_code
+    assert outcome.data is None
+    assert "sensitive-test-value" not in repr(outcome)
+    assert "sensitive-test-value" not in caplog.text
+
+
+@pytest.mark.parametrize("payload", [{}, "invalid", [None]])
+def test_malformed_repository_list_is_a_controlled_failure(github_http, payload):
+    def handler(request):
+        if request.url.path.endswith("/repos"):
+            return httpx.Response(200, json=payload)
+        return profile_response(request)
+
+    github_http(handler)
+    outcome = asyncio.run(GithubScraper().execute([ScrapeTarget(uuid4(), "https://github.com/alice")]))[0]
+
+    assert outcome.status == "failed"
+    assert outcome.error_code == "INVALID_PROVIDER_RESPONSE"
+    assert outcome.data is None
+
+
+def test_repository_requests_respect_configured_concurrency(github_http):
+    active = 0
+    peak = 0
+
+    async def handler(request):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        try:
+            await asyncio.sleep(0)
+            if request.url.host == "raw.githubusercontent.com":
+                return httpx.Response(200, text="# Project")
+            if request.url.path.endswith("/languages"):
+                return httpx.Response(200, json={"Python": 1234})
+            return httpx.Response(200, json={"default_branch": "main", "topics": []})
+        finally:
+            active -= 1
+
+    github_http(handler)
+    results = asyncio.run(GithubScraper(max_concurrency=2).scrape([
+        "https://github.com/alice/first", "https://github.com/alice/second",
+        "https://github.com/alice/third",
+    ]))
+
+    assert len(results) == 3
+    assert peak == 2
+    assert active == 0
+
+
+@pytest.mark.parametrize("failure, expected_code", [(404, "RESOURCE_NOT_FOUND"),
+                                                   ("timeout", "PROVIDER_TIMEOUT")])
+def test_real_adapter_failed_refresh_preserves_persisted_success(
+    github_http, migrated_postgres_engine, saved_pdf, github_profile_payload, failure, expected_code,
+):
+    from sqlalchemy.orm import Session
+
+    from scraper.models import ScrapeResult
+    from scraper.provider_registry import ProviderRegistry
+    from scraper.service import ScrapeDocumentService
+
+    failing = False
+
+    def handler(request):
+        if failing:
+            if failure == "timeout":
+                raise httpx.ReadTimeout("sensitive-test-value", request=request)
+            return httpx.Response(failure, json={"message": "sensitive-test-value"})
+        return profile_response(request)
+
+    calls = github_http(handler)
+    registry = ProviderRegistry(github=GithubScraper())
+
+    def new_service():
+        return ScrapeDocumentService(lambda: Session(migrated_postgres_engine), registry)
+
+    selected = [saved_pdf.link_ids[0]]
+    first = asyncio.run(new_service().scrape_document(saved_pdf.document_id, selected)).results[0]
+    assert first.status == "succeeded"
+    assert first.data == github_profile_payload
+
+    failing = True
+    refreshed = asyncio.run(new_service().scrape_document(
+        saved_pdf.document_id, selected, refresh=True,
+    )).results[0]
+
+    assert refreshed.status == "failed"
+    assert refreshed.error is not None and refreshed.error.code == expected_code
+    assert refreshed.data == first.data
+    assert refreshed.scraped_at == first.scraped_at
+    assert refreshed.attempted_at != first.attempted_at
+    assert "sensitive-test-value" not in refreshed.model_dump_json()
+    requests_before_cache = len(calls)
+    assert asyncio.run(new_service().scrape_document(saved_pdf.document_id, selected)).results == [refreshed]
+    assert len(calls) == requests_before_cache
+
+    with Session(migrated_postgres_engine) as session:
+        row = session.get(ScrapeResult, selected[0])
+        assert row is not None
+        assert row.status == "failed"
+        assert row.data == first.data
+        assert row.scraped_at == first.scraped_at
+        assert row.error_code == expected_code

@@ -1,6 +1,5 @@
 from typing import Any
 import asyncio
-import base64
 from urllib.parse import urlparse
 
 import httpx
@@ -9,16 +8,16 @@ from scraper.provider_errors import ProviderErrorCode, failed_outcome, provider_
 from scraper.scraper import ProviderOutcome, ScrapeTarget
 from scraper.url_classifier import classify_url
 
-# Error handling here preserves error messages and returns them along with the result to not block the workflow
-# Errors are later returned in a separate "errors" field
+
 class GithubScraper:
     __BASE_URL = "https://api.github.com"
 
     def __init__(self, max_concurrency: int = 5, max_repos_per_profile: int = 10):
         self.__MAX_CONCURRENCY = max_concurrency
         self.__MAX_REPOS_PER_PROFILE = max_repos_per_profile
-        pass
 
+    # Convert scraping exceptions into controlled outcomes at the provider boundary,
+    # keeping failures out of successful payloads and isolating unrelated targets.
     async def execute(self, targets: list[ScrapeTarget]) -> list[ProviderOutcome]:
         outcomes = []
 
@@ -35,6 +34,7 @@ class GithubScraper:
                 if (
                     not isinstance(results, list) or len(results) != 1
                     or not isinstance(results[0], dict)
+                    or "error" in results[0] or "errors" in results[0]
                 ):
                     outcomes.append(failed_outcome(
                         target, "github", ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
@@ -62,23 +62,22 @@ class GithubScraper:
             return []
 
         semaphore = asyncio.Semaphore(self.__MAX_CONCURRENCY)
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0)) as client:
             tasks = [
                 self.__scrape_link(client, link, semaphore)
                 for link in validated_links
             ]
             return await asyncio.gather(*tasks)
 
-    # Isolated result returning http response.
-    # Accepts is_json bool parameter (true by default)
-    # Made as an edge case for README response, as it is returned as plain text, not json
+    # Limit concurrent requests and decode API JSON or plain-text README content.
+    # HTTP errors propagate to execute() so failed refreshes retain saved data.
     async def __get_result(
         self,
         client: httpx.AsyncClient,
         url: str,
         semaphore: asyncio.Semaphore,
         is_json: bool = True,
-    ) -> dict[str, Any]:
+    ) -> Any:
         async with semaphore:
             response = await client.get(url)
             response.raise_for_status()
@@ -87,31 +86,27 @@ class GithubScraper:
     async def __scrape_link(
         self, client: httpx.AsyncClient, link: str, semaphore: asyncio.Semaphore
     ) -> dict[str, Any]:
-        try:
-            parsed = urlparse(link)
-            parts = parsed.path.strip("/").split("/")
+        parsed = urlparse(link)
+        parts = parsed.path.strip("/").split("/")
 
-            if parsed.hostname not in {"github.com", "www.github.com"}:
-                raise ValueError("Invalid Github URl")
+        if parsed.hostname not in {"github.com", "www.github.com"}:
+            raise ValueError("Invalid GitHub URL")
 
-            if not parts or not parts[0]:
-                raise ValueError("Missing Github username")
+        if not parts or not parts[0]:
+            raise ValueError("Missing GitHub username")
 
-            username = parts[0]
+        username = parts[0]
 
-            # When repo name is present in the link, the parts length becomes greater
-            if len(parts) >= 2:
-                repo_name = parts[1]
-                data = await self.__scrape_repo(client, username, repo_name, semaphore)
+        # A second validated path segment identifies a repository rather than a profile.
+        if len(parts) >= 2:
+            repo_name = parts[1]
+            data = await self.__scrape_repo(client, username, repo_name, semaphore)
 
-                return {"mentioned_repo": data}
+            return {"mentioned_repo": data}
 
-            data = await self.__scrape_profile(client, username, semaphore)
+        data = await self.__scrape_profile(client, username, semaphore)
 
-            return {"profile": data}
-
-        except Exception as e:
-            return {"url": link, "error": str(e)}
+        return {"profile": data}
 
     async def __scrape_repo(
         self,
@@ -125,11 +120,6 @@ class GithubScraper:
         repo_data = await self.__get_result(client, base, semaphore)
 
         default_branch = repo_data["default_branch"]
-        print("Default branch:", default_branch)
-        print(
-            "Full readme url:",
-            f"https://raw.githubusercontent.com/{username}/{repo_name}/{default_branch}/README.md",
-        )
 
         results = await asyncio.gather(
             self.__get_result(client, f"{base}/languages", semaphore),
@@ -143,56 +133,45 @@ class GithubScraper:
         )
 
         language_data, readme_data = results
-        errors = {}
+        # Await both requests before propagating a failure so no request outlives
+        # its client. An incomplete repository is not a cacheable success.
+        if isinstance(language_data, BaseException):
+            raise language_data
+        if isinstance(readme_data, BaseException):
+            raise readme_data
 
-        if isinstance(language_data, Exception):
-            errors["languages"] = str(language_data)
-            language_data = {}
-
-        if isinstance(readme_data, Exception):
-            errors["readme"] = str(readme_data)
-            readme = ""
-        else:
-            readme = readme_data
-
-        result = {
+        return {
             "languages": language_data,
             "topics": repo_data["topics"] or "",
-            "readme": readme,
+            "readme": readme_data,
         }
 
-        if errors:
-            result["errors"] = errors
-
-        return result
-
+    # Fetch recent non-empty repositories across pages, stopping at the configured
+    # profile limit. Failures propagate rather than returning truncated success data.
     async def __fetch_non_empty_repos(
         self, client: httpx.AsyncClient, username: str, semaphore: asyncio.Semaphore
-    ) -> tuple[list[dict[str, Any]], str | None]:
+    ) -> list[dict[str, Any]]:
         base = f"{self.__BASE_URL}/users/{username}"
         repos = []
         page = 1
         per_page = 100
-        error = None
 
         while len(repos) < self.__MAX_REPOS_PER_PROFILE:
-            try:
-                async with semaphore:
-                    response = await client.get(
-                        f"{base}/repos",
-                        params={
-                            "per_page": per_page,
-                            "page": page,
-                            "sort": "pushed",
-                            "direction": "desc",
-                        },
-                    )
-                    response.raise_for_status()
-                    page_data = response.json()
+            async with semaphore:
+                response = await client.get(
+                    f"{base}/repos",
+                    params={
+                        "per_page": per_page,
+                        "page": page,
+                        "sort": "pushed",
+                        "direction": "desc",
+                    },
+                )
+                response.raise_for_status()
+                page_data = response.json()
 
-            except httpx.HTTPError as e:
-                error = str(e)
-                break
+            if not isinstance(page_data, list) or not all(isinstance(repo, dict) for repo in page_data):
+                raise ValueError("Invalid GitHub repository list.")
 
             if not page_data:
                 break
@@ -204,10 +183,10 @@ class GithubScraper:
                 repos.append(
                     {
                         "name": repo["name"],
-                        "descrition": repo["description"] or "",
+                        "description": repo["description"] or "",
                         "stars": repo["stargazers_count"],
                         "language": repo["language"],
-                        "topics": repo["topics"] or [],
+                        "topics": repo["topics"] or "",
                     }
                 )
 
@@ -219,7 +198,7 @@ class GithubScraper:
 
             page += 1
 
-        return repos, error
+        return repos
 
     async def __scrape_profile(
         self, client: httpx.AsyncClient, username: str, semaphore: asyncio.Semaphore
@@ -231,31 +210,16 @@ class GithubScraper:
             return_exceptions=True,
         )
 
-        profile_data, repos_results = results
-        errors = {}
+        profile_data, repos = results
+        if isinstance(profile_data, BaseException):
+            raise profile_data
+        if isinstance(repos, BaseException):
+            raise repos
 
-        if isinstance(profile_data, Exception):
-            errors["profile"] = str(profile_data)
-            profile = None
-        else:
-            profile = {
-                "username": profile_data["login"],
-                "bio": profile_data["bio"],
-                "followers": profile_data["followers"],
-            }
+        profile = {
+            "username": profile_data["login"],
+            "bio": profile_data["bio"],
+            "followers": profile_data["followers"],
+        }
 
-        if isinstance(repos_results, Exception):
-            errors["repos"] = str(repos_results)
-            repos = []
-        else:
-            repos, repos_error = repos_results
-
-            if repos_error:
-                errors["repos"] = repos_error
-
-        result = {"profile": profile, "repos": repos}
-
-        if errors:
-            result["errors"] = errors
-
-        return result
+        return {"user": profile, "repos": repos}
