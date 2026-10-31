@@ -156,3 +156,37 @@ def test_legacy_scrape_interface_still_works(github_http, github_profile_payload
     github_http(profile_response)
 
     assert asyncio.run(GithubScraper().scrape(["https://github.com/alice"])) == [github_profile_payload]
+
+
+def test_scrape_builds_tasks_for_every_validated_url(monkeypatch):
+    scraper = GithubScraper()
+    scrape_link = AsyncMock(side_effect=[{"profile": {}}, {"mentioned_repo": {}}])
+    monkeypatch.setattr(scraper, "_GithubScraper__scrape_link", scrape_link)
+
+    results = asyncio.run(scraper.scrape([
+        "https://WWW.GitHub.COM/Alice/?ref=x#top",
+        "https://github.com/Alice/Project/",
+    ]))
+
+    assert results == [{"profile": {}}, {"mentioned_repo": {}}]
+    assert [call.args[1] for call in scrape_link.await_args_list] == [
+        "https://github.com/alice", "https://github.com/alice/project",
+    ]
+    first, second = scrape_link.await_args_list
+    assert first.args[0] is second.args[0]
+    assert first.args[2] is second.args[2]
+    assert first.args[0].is_closed
+
+
+@pytest.mark.parametrize("links", [[], ["https://github.com/alice", "https://example.com/bob"]])
+def test_scrape_empty_or_invalid_batch_makes_no_requests(monkeypatch, links):
+    def unexpected_client():
+        raise AssertionError("HTTP client must not be constructed")
+
+    monkeypatch.setattr("scraper.adapters.github_scraper.httpx.AsyncClient", unexpected_client)
+
+    if links:
+        with pytest.raises(ValueError, match="Unsupported GitHub resource URL"):
+            asyncio.run(GithubScraper().scrape(links))
+    else:
+        assert asyncio.run(GithubScraper().scrape(links)) == []

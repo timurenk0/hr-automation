@@ -1,4 +1,5 @@
 from typing import Any
+import asyncio
 import base64
 from urllib.parse import urlparse
 
@@ -50,15 +51,22 @@ class GithubScraper:
         return outcomes
 
     async def scrape(self, links: list[str]) -> list[dict[str, Any]]:
-        semaphore = asyncio.Semaphore(self.__MAX_CONCURRENCY)
-
+        validated_links = []
         for link in links:
             classification = classify_url(link)
             if classification is None or classification.provider != "github":
                 raise ValueError("Unsupported GitHub resource URL.")
-            link_parts = classification.canonical_url.split("/")
-            username = link_parts[3]
+            validated_links.append(classification.canonical_url)
 
+        if not validated_links:
+            return []
+
+        semaphore = asyncio.Semaphore(self.__MAX_CONCURRENCY)
+        async with httpx.AsyncClient() as client:
+            tasks = [
+                self.__scrape_link(client, link, semaphore)
+                for link in validated_links
+            ]
             return await asyncio.gather(*tasks)
 
     # Isolated result returning http response.
