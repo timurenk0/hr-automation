@@ -1,5 +1,5 @@
-import FileUpload from "./COMPONENTS/FileUpload"
-import ParsedFiles from "./COMPONENTS/ParsedFiles"
+import FileUpload from "./components/FileUpload"
+import ParsedFiles from "./components/ParsedFiles"
 
 const App = () => {
   return (
