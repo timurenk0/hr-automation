@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from core.exception_handlers import error_responses, register_exception_handlers
 from routes.router import router
 
+from core.lifespan import lifespan
 
 app = FastAPI(
     title="hr-automation",

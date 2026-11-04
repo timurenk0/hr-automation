@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     database_url: str = Field(min_length=1, repr=False)
     apify_token: SecretStr | None = Field(default=None, repr=False)
 
+    openai_api_key: SecretStr | None = Field(default=None, repr=False)
+    openai_model: str = "gpt-5.4"
+    ai_max_retries: int = Field(default=3, ge=0, le=10)
+
 
 # @lru_cache remembers a functions's return value so repeated calls with the same
 # arguments can reuse it (basically as tanstack cache)
@@ -26,6 +30,7 @@ class Settings(BaseSettings):
 # or call get_settings.cache_clear()
 # when cache fills up, it removes the entry that hasn't been used for the longest time.
 # the default capacity is 128 argument combinations
+
 
 @lru_cache
 def get_settings() -> Settings:
