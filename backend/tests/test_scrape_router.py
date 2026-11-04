@@ -239,6 +239,6 @@ def test_openapi_registers_both_methods_and_existing_pdf_routes(context):
         assert {"404", "422", "500", "503"} <= set(operation["responses"])
     errors = route["post"]["responses"]["422"]["content"]["application/json"]["examples"]
     assert {"INVALID_LINK_SELECTION", "REQUEST_VALIDATION_FAILED"} <= set(errors)
-    assert {"/api/upload-pdf", "/api/pdf", "/api/pdf/{document_id}", "/api/pdf-parsed"} <= set(schema["paths"])
+    assert {"/api/upload-pdf", "/api/pdf", "/api/pdf/{document_id}"} <= set(schema["paths"])
     operations = [operation["operationId"] for path in schema["paths"].values() for operation in path.values()]
     assert len(operations) == len(set(operations))

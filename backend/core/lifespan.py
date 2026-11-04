@@ -1,28 +1,34 @@
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import FastAPI
 from openai import AsyncOpenAI
 
 from core.config import get_settings
+from core.database import get_engine
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    settings = get_settings()
+    """Own shared clients while services keep ownership of their transactions."""
+    app.state.openai_client = None
 
-    client: AsyncOpenAI | None = None
+    async with AsyncExitStack() as resources:
+        # Creating the cached engine does not connect or run migrations.
+        engine = get_engine()
+        resources.callback(engine.dispose)
 
-    if settings.openai_api_key is not None:
-        client = AsyncOpenAI(
-            api_key=settings.openai_api_key.get_secret_value(),
-            max_retries=settings.ai_max_retries,
+        settings = get_settings()
+        api_key = (
+            settings.openai_api_key.get_secret_value()
+            if settings.openai_api_key is not None else None
         )
+        if api_key and api_key.strip():
+            client = AsyncOpenAI(api_key=api_key, max_retries=settings.ai_max_retries)
+            resources.push_async_callback(client.close)
+            app.state.openai_client = client
 
-    app.state.openai_client = client
-
-    try:
-        yield
-    finally:
-        if client is not None:
-            await client.close()
+        try:
+            yield
+        finally:
+            app.state.openai_client = None

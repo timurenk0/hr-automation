@@ -305,6 +305,8 @@ def test_registration_and_health(context):
     assert set(context.app.openapi()["paths"]) >= {
         "/api/upload-pdf", "/api/pdf", "/api/pdf/{document_id}", "/api/health",
     }
+    assert "/api/pdf-parsed" not in context.app.openapi()["paths"]
+    assert context.client.get("/api/pdf-parsed").status_code == 404
 
 
 def test_real_dependency_chain_uses_injected_session(context, monkeypatch):
@@ -332,21 +334,18 @@ def test_real_dependency_chain_uses_injected_session(context, monkeypatch):
 
 
 @pytest.fixture
-def persisted_context(context, monkeypatch, tmp_path):
+def persisted_context(context, tmp_path):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import Session
 
     from core.database import Base, get_db
     from pdf.dependencies import get_pdf_service
-    from utility import temp_links_storage
 
     engine = create_engine(
         f"sqlite:///{tmp_path / 'uploads.db'}",
         connect_args={"check_same_thread": False},
     )
     Base.metadata.create_all(engine)
-    legacy = {"legacy-id": {"filename": "legacy.pdf", "links": []}}
-    monkeypatch.setattr(temp_links_storage, "storage", legacy)
 
     def get_test_db():
         with Session(engine, autoflush=False) as session:
@@ -369,7 +368,6 @@ def test_upload_parses_once_and_returns_persisted_ids(persisted_context, make_pd
     from pdf.parser import PDFParser
 
     context, engine = persisted_context
-    legacy = context.client.get("/api/pdf-parsed").json()
     urls = ("HTTPS://GitHub.COM/Alice", "https://github.com/Alice",
             "https://www.linkedin.com/in/alice")
 
@@ -404,11 +402,10 @@ def test_upload_parses_once_and_returns_persisted_ids(persisted_context, make_pd
         assert all(link.document_id == document.id for link in links)
 
     assert context.client.get(f"/api/pdf/{payload['id']}").json() == payload
-    assert context.client.get("/api/pdf-parsed").json() == legacy
     assert context.uploads and all(upload.file.closed for upload in context.uploads)
 
 
-def test_list_returns_database_summaries_and_ignores_legacy_storage(
+def test_list_returns_persisted_summaries_without_reparsing(
     persisted_context, make_pdf, monkeypatch,
 ):
     from pdf.schemas import PDFDocumentSummary
@@ -431,9 +428,6 @@ def test_list_returns_database_summaries_and_ignores_legacy_storage(
     assert response.json() == [expected]
     assert context.client.get("/api/pdf").json() == [expected]
     assert PDFDocumentSummary.model_validate(expected).id == UUID(saved["id"])
-    assert context.client.get("/api/pdf-parsed").json() == {
-        "legacy-id": {"filename": "legacy.pdf", "links": []},
-    }
 
 
 def test_list_openapi_uses_dedicated_schema_without_content(context):
@@ -454,7 +448,7 @@ def test_list_openapi_uses_dedicated_schema_without_content(context):
     ("commit", 500, "PDF_PERSISTENCE_FAILED"),
     ("unavailable", 503, "PDF_DATABASE_UNAVAILABLE"),
 ])
-def test_upload_database_failure_leaves_no_temporary_or_partial_document(
+def test_upload_database_failure_rolls_back_document_and_links(
     persisted_context, make_pdf, monkeypatch,
     failure_point, expected_status, expected_code,
 ):
@@ -465,7 +459,6 @@ def test_upload_database_failure_leaves_no_temporary_or_partial_document(
     from pdf.models import PDFDocument, PDFLink
 
     context, engine = persisted_context
-    legacy = context.client.get("/api/pdf-parsed").json()
     failure_type = OperationalError if failure_point == "unavailable" else IntegrityError
     failure = failure_type("INSERT", {}, Exception("private database error"))
 
@@ -490,7 +483,6 @@ def test_upload_database_failure_leaves_no_temporary_or_partial_document(
     assert response.json()["error"]["code"] == expected_code
     assert response.json()["error"]["details"] == []
     assert "private database error" not in response.text
-    assert context.client.get("/api/pdf-parsed").json() == legacy
 
     with Session(engine) as session:
         for model in (PDFDocument, PDFLink):

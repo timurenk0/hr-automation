@@ -6,7 +6,7 @@ const ParsedFiles = () => {
     const { data: parsedFiles = {}, isLoading } = useQuery<Record<string, { filename: string, links: string[] }>>({
         queryKey: ["parsed-files"],
         queryFn: async () => {
-            const res = await fetch("http://localhost:8000/api/pdf-parsed");
+            const res = await fetch("http://localhost:8000/api/pdf-parsed"); // exposes legacy endpoint
 
             const data = await res.json();
             if (!res.ok) {

@@ -99,7 +99,6 @@ def result_count(context):
 def test_upload_scrape_saved_get_fresh_service_cache_and_refresh_end_to_end(context, make_pdf, monkeypatch):
     urls = ["https://github.com/alice", "https://github.com/alice/project",
             "https://linkedin.com/in/bob", "https://linkedin.com/in/charlie", "https://example.com/profile"]
-    legacy = context.client.get("/api/pdf-parsed").json()
     upload = context.client.post(
         "/api/upload-pdf", files={"pdf": ("cv.pdf", make_pdf(urls=urls), "application/pdf")},
     )
@@ -183,7 +182,6 @@ def test_upload_scrape_saved_get_fresh_service_cache_and_refresh_end_to_end(cont
     listing = context.client.get("/api/pdf")
     assert listing.status_code == 200
     assert listing.json() == [{key: value for key, value in document.items() if key != "content"}]
-    assert context.client.get("/api/pdf-parsed").json() == legacy
 
 
 def test_get_is_strictly_read_only_and_returns_all_never_scraped_links(context, saved_pdf, monkeypatch):
