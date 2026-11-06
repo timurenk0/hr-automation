@@ -57,7 +57,7 @@ def test_create_normalizes_and_commits_document_and_all_links(context, make_pdf)
         (
             "github",
             urls[0],
-        ), ("github", urls[1]), ("portfolio", urls[3]),
+        ), ("github", urls[1]), ("other", urls[3]),
     ]
     assert len({link.id for link in response.links}) == 3
 
@@ -72,20 +72,53 @@ def test_create_normalizes_and_commits_document_and_all_links(context, make_pdf)
     assert response.model_dump(mode="json")["links"][0]["id"]
 
 
-def test_unicode_normalization_and_category_is_unused(context, monkeypatch):
+def test_alias_deduplication_and_eligibility_survive_persistence(context, make_pdf):
+    from pdf.repository import PDFRepository
+    from pdf.service import PDFService
+    from scraper.url_classifier import classify_url
+
+    service, _, session = context
+    urls = [
+        "https://www.github.com/alice", "https://github.com/alice",
+        "https://github.com./bob", "https://github.com/bob",
+        "https://linkedin.com/in/alice", "https://www.linkedin.com/in/alice",
+        "https://example.com/alice", "https://www.example.com/alice",
+        "https://github.com:/charlie", "https://github.com/charlie",
+        "https://ｇｉｔｈｕｂ.com/alice", "https://github.com/alice?ref=\\other",
+    ]
+
+    created = service.create_document("aliases.pdf", make_pdf(urls=urls))
+
+    assert [link.url for link in created.links] == [urls[index] for index in (0, 3, 4, 6, 7, 9)]
+    assert [classify_url(link.url) is not None for link in created.links] == [
+        True, True, True, False, False, True,
+    ]
+    with Session(session.get_bind()) as other:
+        saved = PDFService(PDFRepository(other)).get_document(created.id)
+        assert saved is not None
+        assert saved.model_dump(mode="json") == created.model_dump(mode="json")
+
+
+@pytest.mark.parametrize("content, expected", [
+    ("  Cafe\u0301\u00a0 developer\r\n Python\u200b  ", "Caf\u00e9 developer\nPython"),
+    ("\ufeff First\t  line\r\n\r\n \nSecond\rThird \n\n", "First line\n\nSecond\nThird"),
+    ("\ufeff\u200b\u00a0 \t\r\n", ""),
+])
+def test_text_normalization_and_category_is_unused(context, monkeypatch, content, expected):
     from pdf.parser import ExtractData, ExtractedLink
 
     service, _, _ = context
     parsed = ExtractData(
-        content="  Cafe\u0301\u00a0 developer\r\n Python\u200b  ",
-        links=[ExtractedLink("https://example.com/Case", "example.com", "portfolio")],
+        content=content,
+        links=[ExtractedLink(url="https://example.com/Case", category="portfolio")],
     )
     parser = Mock()
     parser.parse.return_value = parsed
     monkeypatch.setattr("pdf.service.PDFParser", Mock(return_value=parser))
     response = service.create_document("cv.pdf", b"stubbed parser input")
 
-    assert response.content == "Caf\u00e9 developer\nPython"
+    assert response.content == expected
+    assert response.links[0].platform == "other"
     assert set(response.links[0].model_dump()) == {"id", "platform", "url"}
 
 

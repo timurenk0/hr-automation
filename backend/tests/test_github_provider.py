@@ -80,6 +80,79 @@ def test_repository_keeps_existing_payload(github_http, github_repo_payload):
     ])
 
 
+def test_equivalent_profile_targets_execute_once_and_keep_all_link_ids(
+    github_http, github_profile_payload,
+):
+    calls = github_http(profile_response)
+    targets = [ScrapeTarget(uuid4(), url) for url in [
+        "https://www.github.com/Alice", "https://github.com/alice/",
+        "http://github.com/alice?ref=cv#top", "https://github.com:443/%61lice",
+    ]]
+
+    outcomes = asyncio.run(GithubScraper().execute(targets))
+
+    assert [outcome.link_id for outcome in outcomes] == [target.link_id for target in targets]
+    assert all(outcome.status == "succeeded" and outcome.data == github_profile_payload
+               for outcome in outcomes)
+    assert len(calls) == 2
+    assert sorted(request.url.path for request in calls) == ["/users/alice", "/users/alice/repos"]
+
+
+def test_equivalent_repositories_share_execution_but_profiles_remain_independent(monkeypatch):
+    scraper = GithubScraper()
+    scrape = AsyncMock(side_effect=[[{"mentioned_repo": {"languages": {"Python": 123}}}],
+                                   [{"profile": {"user": {"username": "alice"}}}]])
+    monkeypatch.setattr(scraper, "scrape", scrape)
+    targets = [ScrapeTarget(uuid4(), url) for url in [
+        "https://github.com/Alice/Project", "https://github.com/alice",
+        "https://www.github.com/alice/project/?ref=cv#readme",
+    ]]
+
+    outcomes = asyncio.run(scraper.execute(targets))
+
+    assert [outcome.link_id for outcome in outcomes] == [target.link_id for target in targets]
+    assert outcomes[0].data == outcomes[2].data == {"mentioned_repo": {"languages": {"Python": 123}}}
+    assert outcomes[1].data == {"profile": {"user": {"username": "alice"}}}
+    assert [call.args for call in scrape.await_args_list] == [
+        (["https://github.com/alice/project"],), (["https://github.com/alice"],),
+    ]
+
+
+@pytest.mark.parametrize("failure, code", [
+    (httpx.ReadTimeout("private-error"), "PROVIDER_TIMEOUT"),
+    ([{"error": "private-error"}], "INVALID_PROVIDER_RESPONSE"),
+])
+def test_equivalent_failed_targets_share_failure_without_aborting_other_resources(
+    monkeypatch, failure, code,
+):
+    scraper = GithubScraper()
+    scrape = AsyncMock(side_effect=[failure, [{"profile": {}}]])
+    monkeypatch.setattr(scraper, "scrape", scrape)
+    targets = [ScrapeTarget(uuid4(), url) for url in [
+        "https://github.com/missing", "https://www.github.com/Missing/?ref=cv",
+        "https://github.com/alice",
+    ]]
+
+    outcomes = asyncio.run(scraper.execute(targets))
+
+    assert [outcome.link_id for outcome in outcomes] == [target.link_id for target in targets]
+    assert [outcome.error_code for outcome in outcomes] == [code, code, None]
+    assert outcomes[2].status == "succeeded"
+    assert scrape.await_count == 2
+    assert "private-error" not in repr(outcomes)
+
+
+def test_execution_deduplication_does_not_cache_across_batches(monkeypatch):
+    scraper = GithubScraper()
+    scrape = AsyncMock(side_effect=[httpx.ReadTimeout("private-error"), [{"profile": {}}]])
+    monkeypatch.setattr(scraper, "scrape", scrape)
+    target = ScrapeTarget(uuid4(), "https://github.com/alice")
+
+    assert asyncio.run(scraper.execute([target]))[0].status == "failed"
+    assert asyncio.run(scraper.execute([target]))[0].status == "succeeded"
+    assert scrape.await_count == 2
+
+
 @pytest.mark.parametrize("failure, expected_code", [
     (404, "RESOURCE_NOT_FOUND"), (403, "PROVIDER_UNAVAILABLE"),
     (429, "PROVIDER_UNAVAILABLE"), (500, "PROVIDER_UNAVAILABLE"),

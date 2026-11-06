@@ -1,4 +1,6 @@
 from io import BytesIO
+import re
+import unicodedata
 from uuid import UUID
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -12,7 +14,30 @@ from pdf.models import PDFDocument, PDFLink
 from pdf.parser import PDFParser
 from pdf.repository import PDFRepository
 from pdf.schemas import PDFDocumentRead, PDFDocumentSummary
-from utility.text_normalizer import normalize_text
+
+
+def _normalize_text(text: str) -> str:
+    if not text:
+        return ""
+
+    text = unicodedata.normalize("NFC", text)
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+
+    text = text.replace("\u00a0", " ")  # Non-breaking space
+    text = text.replace("\u200b", "")  # Zero-width space
+    text = text.replace("\ufeff", "")  # Byte-order mark
+
+    lines = [re.sub(r"[^\S\n]+", " ", line).strip() for line in text.split("\n")]
+
+    clean_lines = []
+
+    for line in lines:
+        if line:
+            clean_lines.append(line)
+        elif clean_lines and clean_lines[-1] != "":
+            clean_lines.append("")
+
+    return "\n".join(clean_lines).strip()
 
 
 class PDFService:
@@ -42,7 +67,7 @@ class PDFService:
         # empty content and an empty link list are valid results.
         document = PDFDocument(
             filename=filename,
-            content=normalize_text(parsed.content),
+            content=_normalize_text(parsed.content),
             links=[
                 PDFLink(platform=link.platform, url=link.url) for link in parsed.links
             ],
