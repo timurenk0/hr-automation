@@ -45,8 +45,24 @@ From `backend/`, create and activate a virtual environment, then install depende
 ```bash
 python3.12 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt
+python -m pip install -r requirements-dev.txt
 ```
+
+`requirements-dev.txt` includes `requirements.txt`, then adds `pytest` for tests
+and `pyright[nodejs]` for type checking. For an application-only installation,
+use `python -m pip install -r requirements.txt` instead.
+
+All declared packages have exact versions matching the installed Python 3.12
+environment. These pin direct dependencies; they are not a complete lockfile for
+transitive dependencies. When updating versions, check dependency compatibility
+and run the relevant tests before changing the pins.
+
+Runtime requirements explicitly include `pydantic`, `starlette`, and `impit`
+because application modules import them directly. `httpx` remains a runtime
+dependency for provider requests, and Alembic remains available for deployment
+migrations. `python-dotenv` supports environment-file loading. The unused
+`scrapling`, `pyjwt`, and `email-validator` packages have been removed from the
+dependency manifests; an existing virtual environment may still contain them.
 
 Once PostgreSQL is running and `DATABASE_URL` points at a fresh database:
 
@@ -69,6 +85,15 @@ docker compose exec backend alembic upgrade head
 
 Compose waits for the PostgreSQL health check before starting the backend. This
 confirms server availability; migrations must still be applied explicitly.
+
+Compose builds the backend's `development` Docker target, which installs both
+requirements files and retains automatic reload. A plain Docker build selects
+the final `runtime` target, installs only `requirements.txt`, and starts Uvicorn
+without reload:
+
+```bash
+docker build --target runtime -t hr-automation-backend ./backend
+```
 
 The backend is available at `http://localhost:8000`, with interactive API docs at
 `http://localhost:8000/docs`. CORS allows the frontend at `http://localhost:5173`
@@ -147,7 +172,7 @@ fails. AI tasks still need an HTTP endpoint before they can be used through the 
 
 ## Tests and type checking
 
-From `backend/`, with `.venv` active:
+From `backend/`, with `.venv` active and `requirements-dev.txt` installed:
 
 ```bash
 python -m pytest tests -q

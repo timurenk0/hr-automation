@@ -3,8 +3,9 @@
 Run all commands below from `backend/`, using the existing virtual environment.
 Alembic reads `DATABASE_URL` through `core.config.get_settings()` (environment or
 the repository root `.env`). The URL belongs there, never in `alembic.ini` or a
-revision file. Install `requirements.txt` first if needed. No migration runs
-during application startup.
+revision file. Install `requirements.txt` for migration commands, or
+`requirements-dev.txt` when running the verification tests below. The development
+file includes the runtime requirements. No migration runs during application startup.
 
 The baseline revision is `0001_pdf_baseline`. It uses the existing `Base.metadata`
 and PDF models, without importing the application, parser, or scraping providers.
