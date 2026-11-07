@@ -223,6 +223,13 @@ commit. A write failure never becomes a provider outcome. Existing
 classification are reused for this PDF-document operation. Missing documents use
 `PDFNotFoundError`; invalid selections use `InvalidLinkSelectionError` (422).
 
+The complete read and persistence phases run in AnyIO worker threads. Each phase
+creates, uses, and closes its session in the same worker; providers still run on
+the event loop without an open database session. AnyIO cancel scopes wait for an
+active worker phase to finish. Direct asyncio task cancellation can stop waiting
+earlier, but cannot interrupt SQL or guarantee that a write will not commit;
+session cleanup and transaction completion remain owned by the worker.
+
 Omitted/null IDs select all links in repository order (`platform`, then UUID).
 Explicit IDs are deduplicated in request order. Empty lists, unknown IDs, or IDs
 belonging to another document reject the whole operation before any provider or
