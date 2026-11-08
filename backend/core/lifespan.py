@@ -6,11 +6,13 @@ from openai import AsyncOpenAI
 
 from core.config import get_settings
 from core.database import get_engine
+from core.model_registry import load_models
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Own shared clients while services keep ownership of their transactions."""
+    load_models()
     app.state.openai_client = None
 
     async with AsyncExitStack() as resources:

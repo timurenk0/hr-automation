@@ -172,6 +172,12 @@ fails. AI tasks still need an HTTP endpoint before they can be used through the 
 
 ## Tests and type checking
 
+`core.model_registry.load_models()` explicitly imports the existing PDF and
+scraping models into the shared SQLAlchemy registry and metadata. Application
+startup, Alembic, and test setup call it before ORM use. Standalone scripts should
+also call it before using relationships or `Base.metadata`. Add new model modules
+to this function; it does not create tables, run migrations, or open connections.
+
 From `backend/`, with `.venv` active and `requirements-dev.txt` installed:
 
 ```bash

@@ -98,7 +98,9 @@ from pprint import pprint
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from core.database import Base, get_engine
-from pdf import models
+from core.model_registry import load_models
+
+load_models()
 
 def include_object(obj, name, type_, reflected, compare_to):
     return type_ != "table" or name in {"pdf_documents", "pdf_links"}

@@ -6,6 +6,11 @@ from pypdf.generic import (
     ArrayObject, DecodedStreamObject, DictionaryObject, NameObject, TextStringObject,
 )
 
+from core.model_registry import load_models
+
+
+load_models()
+
 
 @pytest.fixture
 def make_pdf():
