@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
+from sqlalchemy.dialects.postgresql import JSONB
 
 from sqlalchemy import DateTime, ForeignKey, String, Text, UniqueConstraint, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -29,6 +30,8 @@ class PDFDocument(Base):
         back_populates="document", cascade="all, delete-orphan", passive_deletes=True
     )
 
+    ai_analysis: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+
 
 class PDFLink(Base):
     """Extracted URL that a future scraper job can reference by ID.
@@ -52,5 +55,7 @@ class PDFLink(Base):
     # just for python access to the parent object
     document: Mapped[PDFDocument] = relationship(back_populates="links")
     scrape_result: Mapped["ScrapeResult | None"] = relationship(
-        back_populates="link", cascade="all, delete-orphan", passive_deletes=True,
+        back_populates="link",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )

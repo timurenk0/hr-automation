@@ -3,6 +3,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
 
+from ai.schemas.cv_analysis import CVAnalysis
 
 # these are the schemas for response
 
@@ -36,6 +37,7 @@ class PDFDocumentRead(BaseModel):
     content: str
     created_at: datetime
     links: list[PDFLinkRead]
+    ai_analysis: CVAnalysis | None = None
 
 
 class PDFDocumentSummary(BaseModel):
