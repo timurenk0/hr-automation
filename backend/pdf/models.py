@@ -54,7 +54,3 @@ class PDFLink(Base):
     scrape_result: Mapped["ScrapeResult | None"] = relationship(
         back_populates="link", cascade="all, delete-orphan", passive_deletes=True,
     )
-
-
-# Register the related models after definitions, allowing either import order.
-from scraper import models as scraper_models

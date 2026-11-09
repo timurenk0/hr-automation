@@ -3,10 +3,6 @@ from typing import Protocol, Any, Literal
 from uuid import UUID
 
 
-class Scraper(Protocol):
-    async def scrape(self, links: list[str]) -> list[dict[str, Any]]: ...
-
-
 ProviderId = Literal["github", "linkedin_apify"]
 
 

@@ -12,6 +12,9 @@ from scraper.models import ScrapeResult
 class ScrapeResultRepository:
     """Scrape result queries and atomic writes in a caller-owned transaction."""
 
+    # caller-owned transaction means the code calling a repository decided when to
+    # commit or roll back database changes
+
     def __init__(self, session: Session):
         self.session = session
 

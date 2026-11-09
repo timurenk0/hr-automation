@@ -1,59 +1,205 @@
 # Backend
 
-Use Python 3.12 (as in the Docker image). From `backend/`, install dependencies
-with `python -m pip install -r requirements.txt`, then run
-`python -m pytest tests -q`. Pyright is included in the requirements; run
-`pyright --pythonpath .venv/bin/python .` with your environment active.
+FastAPI backend for uploading CV PDFs, storing extracted text and links in
+PostgreSQL, and scraping saved GitHub and LinkedIn links. Python 3.12 is used in
+the Docker image.
 
-Configure `DATABASE_URL` using the repository root `.env.example` as a template.
-PDF uploads use `PDFService.create_document()` to parse once, persist the
-document and links in one transaction, and return their persisted UUIDs. Uploads
-no longer populate temporary link storage. `GET /api/pdf-parsed` still exposes
-the existing legacy in-memory store; it is not a database document listing.
+## Current status
 
-LinkedIn scraping uses the optional `APIFY_TOKEN` environment variable through
-the existing application settings. `ApifyActorRunner()` loads it only when a run
-is requested, and raises `ApifyConfigurationError` if configuration or the token
-is missing. PDF uploads and application imports do not need an Apify token.
-Explicit token injection into the runner remains supported. Tokens are masked
-in settings representations and are never included in configuration errors.
+- PDF upload, document listing, and document detail APIs persist and read data
+  through SQLAlchemy. Documents and their links receive persistent UUIDs.
+- Scraping APIs execute providers, cache their results in PostgreSQL, and expose
+  saved outcomes without running providers again.
+- Alembic manages the PDF and scraping tables. Startup does not create tables
+  or apply migrations.
+- AI provider and CV analysis modules exist under `ai/`, but no AI analysis
+  endpoint is registered in the application.
 
-The Apify credential previously embedded in source must be treated as
-compromised: revoke it and issue a replacement before any live use. Removing it
-from the current source does not remove it from Git history. Store only the
-replacement in your environment or untracked `.env`; never commit a real token.
+The document listing endpoint is **`GET /api/pdf`**. The old `/api/pdf-parsed`
+endpoint and its in-memory storage have been removed. The frontend's
+`ParsedFiles.tsx` still calls the removed endpoint and will receive HTTP 404.
+Frontend migration is pending: it needs to use `/api/pdf` with its array response
+and structured link objects.
 
-`apify-client==2.4.0` is pinned for Python 3.12. Its async Actor call returns a dictionary
-with `defaultDatasetId`; dataset fetching continues to use the existing HTTP
-request. Tests mock external providers and do not run paid Actors or GitHub API
-requests.
+## Local setup
 
-`GET /api/pdf` returns a top-level array of persisted document summaries with
-`id`, `filename`, `created_at`, and `links` (each link has `id`, `platform`, and
-`url`). It returns `[]` for an empty database. Extracted `content` remains on the
-upload and document-detail responses and is omitted from listing queries and
-responses. Documents are ordered by `created_at DESC, id DESC`; links are loaded
-in batches. Listing neither parses PDFs nor calls scraping providers, and does
-not read the legacy store.
+From the repository root, copy `.env.example` to `.env` and fill in the
+PostgreSQL settings. Settings are read from environment variables or that root
+`.env`, even when commands run from `backend/`.
 
-Use explicit Alembic commands to initialize or update the PostgreSQL schema.
-See [migration setup and existing-database adoption](migrations/README.md) for
-exact commands, baseline verification, and safe stamping instructions. Existing
-tables must be inspected and confirmed equivalent before stamping; application
-startup does not create tables or run migrations.
+| Setting | Purpose |
+| --- | --- |
+| `DATABASE_URL` | Required SQLAlchemy URL, using `postgresql+psycopg://user:password@host:5432/database` |
+| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Configure PostgreSQL when using Docker Compose |
+| `APIFY_TOKEN` | Required only for live LinkedIn scraping |
+| `OPENAI_API_KEY` | Optional shared AI client; missing or blank values disable it |
 
-Scraping-result storage is defined in `scraper/models.py` and
-`scraper/repository.py`, with future API contracts in `scraper/schemas.py`.
-See [scraping persistence](scraper/README.md) for the schema, atomic upsert and
-retention rules, example payloads, and the provider contract. `ProviderRegistry`
-classifies validated URLs and resolves the existing GitHub/LinkedIn adapters;
-their `.execute(targets)` methods return outcomes identified by saved link UUIDs.
-LinkedIn results match by `linkedinUrl`, never by record position.
-`ScrapeDocumentService` exposes async scraping and
-read-only results operations, reusing cached payloads and coordinating providers
-between separate read and write sessions. Session and repository factories are
-injected through `scraper/dependencies.py`. `POST /api/pdf/{document_id}/scrape`
-awaits scraping and persistence; `GET` on the same path reads saved results
-without provider execution or writes. Both use the existing typed response and
-error contracts. See the scraping guide for request examples, dependency
-overrides, cache semantics, storage errors, and operational limitations.
+For a backend running on your machine, use `localhost` as the database host.
+For the Compose backend, use the database service name `db`. The application
+uses `DATABASE_URL`; separate `POSTGRES_HOST` and `POSTGRES_PORT` values do not
+construct that URL automatically. Include `+psycopg` in the URL: a bare
+`postgresql://` selects psycopg2, which is not installed by `requirements.txt`.
+
+From `backend/`, create and activate a virtual environment, then install dependencies:
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+```
+
+`requirements-dev.txt` includes `requirements.txt`, then adds `pytest` for tests
+and `pyright[nodejs]` for type checking. For an application-only installation,
+use `python -m pip install -r requirements.txt` instead.
+
+All declared packages have exact versions matching the installed Python 3.12
+environment. These pin direct dependencies; they are not a complete lockfile for
+transitive dependencies. When updating versions, check dependency compatibility
+and run the relevant tests before changing the pins.
+
+Runtime requirements explicitly include `pydantic`, `starlette`, and `impit`
+because application modules import them directly. `httpx` remains a runtime
+dependency for provider requests, and Alembic remains available for deployment
+migrations. `python-dotenv` supports environment-file loading. The unused
+`scrapling`, `pyjwt`, and `email-validator` packages have been removed from the
+dependency manifests; an existing virtual environment may still contain them.
+
+Once PostgreSQL is running and `DATABASE_URL` points at a fresh database:
+
+```bash
+alembic upgrade head
+uvicorn main:app --reload --host 0.0.0.0 --port 8000
+```
+
+For an existing database with tables created before Alembic, follow
+[migration setup and existing-database adoption](migrations/README.md) before
+running upgrades or stamping a revision. The current migrations create
+`pdf_documents`, `pdf_links`, and `scrape_results`.
+
+To run the full stack instead, use these commands from the repository root:
+
+```bash
+docker compose up --build -d
+docker compose exec backend alembic upgrade head
+```
+
+Compose waits for the PostgreSQL health check before starting the backend. This
+confirms server availability; migrations must still be applied explicitly.
+
+Compose builds the backend's `development` Docker target, which installs both
+requirements files and retains automatic reload. A plain Docker build selects
+the final `runtime` target, installs only `requirements.txt`, and starts Uvicorn
+without reload:
+
+```bash
+docker build --target runtime -t hr-automation-backend ./backend
+```
+
+The backend is available at `http://localhost:8000`, with interactive API docs at
+`http://localhost:8000/docs`. CORS allows the frontend at `http://localhost:5173`
+and `http://127.0.0.1:5173`.
+
+## HTTP API
+
+| Method | Path | Behavior |
+| --- | --- | --- |
+| `GET` | `/` | Backend greeting |
+| `GET` | `/api/health` | Returns `{"status": "OK"}`; does not check database connectivity |
+| `POST` | `/api/upload-pdf` | Accepts multipart field `pdf`; persists and returns the document with HTTP 201 |
+| `GET` | `/api/pdf` | Lists persisted document summaries as a top-level array |
+| `GET` | `/api/pdf/{document_id}` | Returns a saved document, extracted text, and links |
+| `POST` | `/api/pdf/{document_id}/scrape` | Scrapes selected saved links and waits for persistence |
+| `GET` | `/api/pdf/{document_id}/scrape` | Reads saved scraping outcomes without executing providers or writing data |
+
+Uploads are limited to 10 MiB. The service parses each upload once and saves the
+document and links in one transaction. Upload and detail responses contain
+`id`, `filename`, `content`, `created_at`, and `links`. Each link contains `id`,
+`platform`, and `url`.
+
+Listing returns the same document metadata and links without `content`, ordered
+by `created_at DESC, id DESC`. Links are loaded in batches. An empty database
+returns `[]`; listing does not parse PDFs or call scraping providers.
+
+For example, upload and list documents with:
+
+```bash
+curl -F 'pdf=@/path/to/cv.pdf' http://localhost:8000/api/upload-pdf
+curl http://localhost:8000/api/pdf
+```
+
+Scraping POST requests require a JSON object. Send `{}` to select all links and
+reuse cached results, or specify `link_ids` and `refresh`:
+
+```json
+{
+  "link_ids": ["4a439a69-278f-4a3c-9a8e-46819c0fd106"],
+  "refresh": true
+}
+```
+
+Selected IDs must belong to the document. Provider failures are represented in
+individual link results; a completed operation can still return HTTP 200.
+Scraping runs within the request; there is no background job or job polling API.
+See [the scraping guide](scraper/README.md) for response examples, cache and
+retention rules, provider contracts, dependency overrides, and operational limits.
+
+API errors use `{"error": {"code": "...", "message": "...", "details": []}}`.
+Missing documents return 404, request validation failures return 422, persistence
+failures return 500, and database availability errors return 503.
+
+## Provider configuration and integration gaps
+
+LinkedIn scraping loads `APIFY_TOKEN` when a run is requested. Missing credentials
+produce a `MISSING_CREDENTIALS` link failure through the scraping service. PDF
+operations and GitHub scraping do not require an Apify token. `apify-client`
+is pinned to `2.4.0` in `requirements.txt`.
+
+The Apify credential previously embedded in source must be treated as compromised:
+revoke it and issue a replacement before live use. Removing it from source does
+not remove it from Git history. Keep replacement tokens in environment variables
+or an untracked `.env`.
+
+AI settings (`OPENAI_API_KEY`, `OPENAI_MODEL`, and `AI_MAX_RETRIES`) are declared
+in `core/config.py`. The single lifespan registered in `main.py` creates the
+cached database engine and, when a nonblank key is configured, a shared
+`AsyncOpenAI` client in `app.state.openai_client`. Engine creation does not open a
+database connection, verify connectivity, or run migrations. PDF and scraping
+services continue to own their sessions and transactions.
+
+Shutdown clears the shared AI state, closes the AI client, and disposes the
+database pool. Database cleanup also runs if AI initialization or client shutdown
+fails. AI tasks still need an HTTP endpoint before they can be used through the API.
+
+## Tests and type checking
+
+`core.model_registry.load_models()` explicitly imports the existing PDF and
+scraping models into the shared SQLAlchemy registry and metadata. Application
+startup, Alembic, and test setup call it before ORM use. Standalone scripts should
+also call it before using relationships or `Base.metadata`. Add new model modules
+to this function; it does not create tables, run migrations, or open connections.
+
+From `backend/`, with `.venv` active and `requirements-dev.txt` installed:
+
+```bash
+python -m pytest tests -q
+pyright --pythonpath .venv/bin/python .
+```
+
+- `python -m pytest` runs pytest with the current Python environment.
+- `tests` selects the test directory; `-q` reduces output verbosity.
+- Pyright checks code without executing it, using `.venv/bin/python` to resolve
+  the environment and installed packages. `.` selects the current directory.
+
+Tests mock external providers and do not run paid Actors or live GitHub API
+requests. PostgreSQL integration tests skip unless `PDF_TEST_DATABASE_URL` is
+set. Use a dedicated test database and a role allowed to create schemas; tests
+create and remove a unique temporary schema and never fall back to the
+application's `DATABASE_URL`.
+
+```bash
+PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:5432/test-db' \
+  python -m pytest tests -q
+```
+
+See [the migration guide](migrations/README.md) and
+[the scraping guide](scraper/README.md) for targeted integration checks.

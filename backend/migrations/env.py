@@ -5,14 +5,14 @@ from sqlalchemy import create_engine, pool
 
 from core.config import get_settings
 from core.database import Base
-from pdf import models
-from scraper import models as scraper_models
+from core.model_registry import load_models
 
 
 config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
+load_models()
 target_metadata = Base.metadata
 
 

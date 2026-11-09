@@ -157,12 +157,12 @@ errors produce safe diagnostics containing the exception class and function/line
 frames, without messages, locals, source lines, request payloads, or secrets.
 Converting codes to response messages remains an application-layer concern.
 
-The unused `LinkScraperService`/`ScraperContext` grouping prototype was retired:
-it selected by platform label, had a fallback, and paired records positionally.
-The legacy adapter `.scrape(urls)` methods remain available, but callers needing
-link association must use `.execute(targets)`. `ScrapeDocumentService` now
+`ScrapeProvider.execute(targets)` is the application-facing interface. The unused
+`Scraper` protocol and the old `retrieval/` prototype have been removed. The
+adapters' `.scrape(urls)` methods remain part of the active implementation:
+both adapters call them from `.execute(targets)`. `ScrapeDocumentService`
 coordinates persisted links, caching, provider batches, transaction ownership,
-and response mapping as described below. The HTTP integration is described below.
+and response mapping as described below.
 
 All provider interactions in these tests are mocked:
 
@@ -222,6 +222,13 @@ commit. A write failure never becomes a provider outcome. Existing
 `PDFPersistenceError`/`PDFDatabaseUnavailableError` and their database-error
 classification are reused for this PDF-document operation. Missing documents use
 `PDFNotFoundError`; invalid selections use `InvalidLinkSelectionError` (422).
+
+The complete read and persistence phases run in AnyIO worker threads. Each phase
+creates, uses, and closes its session in the same worker; providers still run on
+the event loop without an open database session. AnyIO cancel scopes wait for an
+active worker phase to finish. Direct asyncio task cancellation can stop waiting
+earlier, but cannot interrupt SQL or guarantee that a write will not commit;
+session cleanup and transaction completion remain owned by the worker.
 
 Omitted/null IDs select all links in repository order (`platform`, then UUID).
 Explicit IDs are deduplicated in request order. Empty lists, unknown IDs, or IDs
@@ -378,8 +385,9 @@ additional polling endpoint. Long scrapes remain subject to HTTP server, proxy,
 and client timeouts in addition to existing provider timeouts. A timed-out or
 disconnected client cannot assume that remote work or a database commit did not
 occur. No route-level retries are added; concurrent-request limitations described
-above still apply. Existing PDF upload, listing, detail, and legacy routes remain
-available unchanged.
+above still apply. PDF upload, listing (`GET /api/pdf`), and detail routes remain
+available. The old `/api/pdf-parsed` endpoint and its in-memory storage have been
+removed.
 
 Run the targeted API/dependency tests and PostgreSQL integration tests with:
 

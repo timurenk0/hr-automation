@@ -1,5 +1,6 @@
 from typing import Any
 import asyncio
+from dataclasses import replace
 from urllib.parse import urlparse
 
 import httpx
@@ -20,6 +21,7 @@ class GithubScraper:
     # keeping failures out of successful payloads and isolating unrelated targets.
     async def execute(self, targets: list[ScrapeTarget]) -> list[ProviderOutcome]:
         outcomes = []
+        completed: dict[tuple[str, str, str], ProviderOutcome] = {}
 
         for target in targets:
             classification = classify_url(target.url)
@@ -29,6 +31,11 @@ class GithubScraper:
                 ))
                 continue
 
+            resource = (classification.provider, classification.kind, classification.identity)
+            if resource in completed:
+                outcomes.append(replace(completed[resource], link_id=target.link_id))
+                continue
+
             try:
                 results = await self.scrape([classification.canonical_url])
                 if (
@@ -36,17 +43,20 @@ class GithubScraper:
                     or not isinstance(results[0], dict)
                     or "error" in results[0] or "errors" in results[0]
                 ):
-                    outcomes.append(failed_outcome(
+                    outcome = failed_outcome(
                         target, "github", ProviderErrorCode.INVALID_PROVIDER_RESPONSE,
-                    ))
+                    )
                 else:
-                    outcomes.append(ProviderOutcome(
+                    outcome = ProviderOutcome(
                         target.link_id, "github", "succeeded", results[0],
-                    ))
+                    )
             except Exception as error:
-                outcomes.append(failed_outcome(
+                outcome = failed_outcome(
                     target, "github", provider_error_code(error, "github"),
-                ))
+                )
+
+            completed[resource] = outcome
+            outcomes.append(outcome)
 
         return outcomes
 

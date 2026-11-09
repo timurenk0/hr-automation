@@ -1,6 +1,7 @@
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from threading import get_ident
 from types import SimpleNamespace
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
@@ -30,19 +31,31 @@ def context(migrated_postgres_engine, saved_pdf):
     )
 
     class TrackingSession(Session):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.owner_thread = get_ident()
+
         def __enter__(self):
+            assert get_ident() == self.owner_thread
             state.active.add(id(self))
             return super().__enter__()
 
+        def scalars(self, *args, **kwargs):
+            assert get_ident() == self.owner_thread
+            return super().scalars(*args, **kwargs)
+
         def close(self):
+            assert get_ident() == self.owner_thread
             state.active.discard(id(self))
             super().close()
 
         def commit(self):
+            assert get_ident() == self.owner_thread
             state.commits += 1
             super().commit()
 
         def rollback(self):
+            assert get_ident() == self.owner_thread
             state.rollbacks += 1
             super().rollback()
 

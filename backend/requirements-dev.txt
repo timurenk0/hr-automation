@@ -1,0 +1,5 @@
+-r requirements.txt
+
+# Test runner and static type checker.
+pytest==9.1.1
+pyright[nodejs]==1.1.411

@@ -1,4 +1,4 @@
-name: Telegram Notifications
+name: telegram notifications
 
 on:
   push:
