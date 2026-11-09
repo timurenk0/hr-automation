@@ -11,7 +11,7 @@ class AIProvider(ABC):
 
     @abstractmethod
     async def generate_structured(
-        self, *, instructinos: str, input_text: str, output_schema: type[OutputT]
+        self, *, instructions: str, input_text: str, output_schema: type[OutputT]
     ) -> OutputT:
         """Generate a response validated against the supplied Pydantic schema.
 
