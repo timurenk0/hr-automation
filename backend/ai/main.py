@@ -12,6 +12,8 @@ from core.config import get_settings
 from pdf.parser import PDFParser
 
 
+# In console from backend directory run `python ai\main.py "C:\path\to\file.pdf"`
+# or `python -m ai.main "C:\path\to\file.pdf" if you're a loser like me`
 async def main():
     settings = get_settings()
 
