@@ -13,10 +13,10 @@ class OpenAIProvider(AIProvider):
         self._client = client
         self._model = model
 
-    async def generate_structured(self, *, instructinos, input_text, output_schema):
+    async def generate_structured(self, *, instructions, input_text, output_schema):
         response = await self._client.responses.parse(
             model=self._model,
-            instructions=instructinos,
+            instructions=instructions,
             input=input_text,
             text_format=output_schema,
         )
