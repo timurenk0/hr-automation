@@ -4,7 +4,7 @@ name: hr-automation-ci
 on: # defines which github events start the workflow
   pull_request: # triggered when merging changes from one branch into another
   push:
-    branches: [main, feat/ai-integration-refinement]
+    branches: [main]
 
 permissions:
   contents: read
