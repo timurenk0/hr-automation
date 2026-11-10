@@ -1,6 +1,6 @@
 from ai.provider import AIProvider
 from ai.prompts import CV_ANALYSIS_INSTRUCTIONS
-from ai.schemas import CVAnalysis
+from ai.output_schemas import CVAnalysis
 
 
 class AIService:

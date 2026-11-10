@@ -12,10 +12,9 @@ the Docker image.
   saved outcomes without running providers again.
 - Alembic manages the PDF and scraping tables. Startup does not create tables
   or apply migrations.
-- AI provider and CV analysis modules exist under `ai/`, but no AI analysis
-  endpoint is registered in the application.
-- CV results can be saved through `DocumentAIAnalysisRepository`, independently
-  of generation. See [AI persistence](ai/README.md) for metadata and transaction rules.
+- AI endpoints analyze saved PDF text, reuse matching persisted results, and
+  support refresh. Cached analyses remain available without OpenAI credentials.
+  See [AI workflow and persistence](ai/README.md) for metadata and transaction rules.
 
 The document listing endpoint is **`GET /api/pdf`**. The old `/api/pdf-parsed`
 endpoint and its in-memory storage have been removed. The frontend's
@@ -112,6 +111,8 @@ and `http://127.0.0.1:5173`.
 | `GET` | `/api/pdf/{document_id}` | Returns a saved document, extracted text, and links |
 | `POST` | `/api/pdf/{document_id}/scrape` | Scrapes selected saved links and waits for persistence |
 | `GET` | `/api/pdf/{document_id}/scrape` | Reads saved scraping outcomes without executing providers or writing data |
+| `POST` | `/api/pdf/{document_id}/analyze` | Reuses a matching analysis or awaits generation and persistence; optional `refresh` |
+| `GET` | `/api/pdf/{document_id}/analysis` | Reads the latest saved CV analysis without generation or writes |
 
 Uploads are limited to 10 MiB. The service parses each upload once and saves the
 document and links in one transaction. Upload and detail responses contain
@@ -170,14 +171,20 @@ services continue to own their sessions and transactions.
 
 Shutdown clears the shared AI state, closes the AI client, and disposes the
 database pool. Database cleanup also runs if AI initialization or client shutdown
-fails. AI analysis still needs an HTTP endpoint before it can be used through the API.
+fails. AI workflow dependencies defer generation service construction until a
+cache miss or refresh, allowing saved analyses to be read without credentials.
 
 CV analysis is available through `AIService.analyze_cv(text)` with an injected
 provider. It rejects blank input, strips surrounding whitespace, and awaits a
-structured `CVAnalysis` result. Generation and persistence remain separate.
-The command-line entry point has been retired. The AI feature's empty router
-is reserved for future HTTP integration; see [the AI guide](ai/README.md) for
-the package layout and existing dependency/persistence contracts.
+structured `CVAnalysis` result. `DocumentAIWorkflow` coordinates saved-document
+reads, exact metadata-based cache lookup, generation, and a separate write
+transaction. The generation service and provider remain independent of storage.
+POST accepts `{}` or no body by default; `{"refresh": true}` forces a new record.
+GET returns the latest saved analysis, including its UUID and provenance. Missing
+documents/analyses return 404, empty text returns 422, unavailable generation
+returns 503, and provider failures return a controlled 502. No AI request holds
+a database session open while awaiting OpenAI. The CLI remains retired; see
+[the AI guide](ai/README.md) for the contracts and dependency override points.
 
 AI baseline stabilization removed the unused `PDFDocument.ai_analysis` mapping
 and premature PDF response field. The checked-in migrations never created that

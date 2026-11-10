@@ -5,7 +5,7 @@ from pydantic import BaseModel
 
 from ai.prompts import CV_ANALYSIS_INSTRUCTIONS
 from ai.provider import AIProvider, OutputT
-from ai.schemas import CandidateIdentity, CVAnalysis
+from ai.output_schemas import CandidateIdentity, CVAnalysis
 from ai.service import AIService
 
 

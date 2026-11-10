@@ -1,12 +1,17 @@
+from collections.abc import Callable
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request
 from openai import AsyncOpenAI
+from sqlalchemy.orm import Session
 
 from ai.adapters.openai import OpenAIProvider
+from ai.exceptions import AIUnavailableError
 from ai.provider import AIProvider
 from ai.service import AIService
+from ai.workflow import DocumentAIWorkflow
 from core.config import Settings, get_settings
+from core.database import SessionLocal, get_engine
 
 
 def get_openai_client(request: Request) -> AsyncOpenAI:
@@ -29,3 +34,32 @@ def get_ai_service(
     provider: Annotated[AIProvider, Depends(get_ai_provider)],
 ) -> AIService:
     return AIService(provider)
+
+
+def get_ai_session_factory() -> Callable[[], Session]:
+    def session_factory() -> Session:
+        return SessionLocal(bind=get_engine())
+
+    return session_factory
+
+
+def get_ai_generation_factory(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> Callable[[], AIService]:
+    client: AsyncOpenAI | None = request.app.state.openai_client
+
+    def generation_factory() -> AIService:
+        if client is None:
+            raise AIUnavailableError()
+        return get_ai_service(get_ai_provider(client, settings))
+
+    return generation_factory
+
+
+def get_document_ai_workflow(
+    sessions: Annotated[Callable[[], Session], Depends(get_ai_session_factory)],
+    generation: Annotated[Callable[[], AIService], Depends(get_ai_generation_factory)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> DocumentAIWorkflow:
+    return DocumentAIWorkflow(sessions, generation, model_name=settings.openai_model)

@@ -9,7 +9,7 @@ from pydantic import ValidationError
 import pytest
 
 from ai.adapters.openai import OpenAIProvider
-from ai.schemas import CandidateIdentity, CVAnalysis
+from ai.output_schemas import CandidateIdentity, CVAnalysis
 
 
 def test_provider_passes_configured_model_and_schema_and_returns_parsed_output():
