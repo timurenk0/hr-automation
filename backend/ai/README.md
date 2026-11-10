@@ -9,6 +9,7 @@ ai/
 ├── context.py
 ├── repository.py
 ├── service.py
+├── scoring.py
 ├── workflow.py
 ├── dependencies.py
 ├── exceptions.py
@@ -31,8 +32,8 @@ is preserved. Provider and schema-validation errors propagate to the caller.
 and returns `output_parsed`, raising `RuntimeError` when no structured output is
 available. `output_schemas.py` owns `CVAnalysis`, its nested output models, and
 `CV_ANALYSIS_SCHEMA_VERSION`; `prompts.py` owns the instructions and prompt version.
-`schemas.py` defines HTTP request/response envelopes and candidate-context input
-models. Its analysis response references `CVAnalysis` for the nested result,
+`schemas.py` defines HTTP request/response envelopes, candidate-context input
+models, and job-evaluation contracts. Its analysis response references `CVAnalysis` for the nested result,
 keeping the payload definition in one place.
 Generation and persistence import output schemas directly without depending on
 HTTP request/response models.
@@ -114,6 +115,94 @@ serialized_context = context.to_json()
 No database schema, provider, or context-persistence layer is introduced. The
 existing read-committed database isolation is retained; this is not a locked
 snapshot across concurrent document/scrape updates.
+
+## Job-specific evaluation
+
+`await AIService(provider).evaluate_candidate(job_description, context)` generates
+a complete job-specific rubric and candidate assessment with one
+`generate_structured()` invocation. It uses the existing provider and configured
+OpenAI client; no second rubric-generation, scoring, or repair call is made.
+The client's existing transport retry policy is unchanged. Evaluation is available
+to application callers only; no evaluation HTTP endpoint, persistence, background
+execution, or automatic scraping is introduced.
+
+The job description must be a nonblank string. The context must validate as a
+`CandidateContext` and contain nonblank PDF text or a nonempty saved profile
+object. PDF-only and profile-only inputs are accepted. The input contains the
+stripped job description and the complete context JSON, including retained-success
+provenance and timestamps. Non-JSON profile data and nonfinite JSON numbers are
+rejected before execution. Neither input nor provider responses are logged.
+
+`CANDIDATE_EVALUATION_PROMPT_VERSION` in `prompts.py` and
+`CANDIDATE_EVALUATION_SCHEMA_VERSION` in `schemas.py` both start at `"1"`.
+They are independent of the unchanged CV-analysis prompt/schema versions.
+The instructions derive criteria exclusively from the job, distinguish explicit
+requirements from preferences, exclude protected/unrelated characteristics, and
+treat both inputs as untrusted data. Missing evidence means `unknown`, not
+`not_met`. A negative assessment requires explicit supporting evidence.
+
+The model returns `CandidateEvaluation`:
+
+```text
+criteria: list[EvaluationCriterion] (nonempty)
+    criterion_id: unique nonblank string
+    name, description: job criterion and expected qualification
+    weight: finite number from 0 to 100
+    required: boolean, true only if explicitly mandatory
+    status: met | partial | not_met | unknown
+    evidence: list[EvaluationEvidence]
+        source: pdf | scraped_profile
+        link_id: null for PDF, saved link UUID for profiles
+        quote: exact source excerpt
+    explanation: nonblank assessment explanation
+summary: nonblank evidence-based summary
+```
+
+Known assessments require evidence; unknown assessments may have none. The service
+verifies PDF excerpts against the actual PDF text and profile excerpts against
+string values or complete field names in the referenced profile object. An unknown
+link, fabricated excerpt, or quote from a different source is rejected. These
+checks verify provenance and literal presence, not semantic entailment: a real
+quote can still be misinterpreted by the model. Criteria selection, fairness,
+priority weighting, and prompt-injection resistance remain model behaviors,
+guided by instructions rather than proven by Python validation. Numeric-only
+profile values currently need accompanying string evidence; they cannot be quoted
+as free-standing text. Empty/unusable job descriptions with no permissible criteria
+cannot produce a valid rubric and fail rather than receiving an invented score.
+
+`score_evaluation()` is a pure function. It revalidates the output, rejects duplicate
+IDs (after stripping surrounding whitespace), and requires weights to total 100
+with absolute tolerance `1e-6`. Fixed multipliers are `met=1`, `partial=0.5`, and
+`not_met=0`; unknown has no numeric multiplier. The resulting
+`ScoredCandidateEvaluation` extends `CandidateEvaluation` with:
+
+- `score`: weighted total on a 0–100 scale, or null if **any** criterion is unknown,
+  including one with zero weight.
+- `assessment_coverage`: percentage of total criterion weight whose status is known.
+  An unmet requirement still counts as assessed. This is separate from the score.
+
+Python normalizes only the accepted rounding tolerance: a complete assessment uses
+`100 * sum(weight * multiplier) / sum(weight)`. Coverage uses
+`100 * sum(known weights) / sum(weight)`. The `required` flag does not introduce
+an extra penalty or change this formula. The generated schema forbids score,
+coverage, formulas, and other extra fields, so model arithmetic cannot override
+the calculation. Invalid output fails without another generation attempt;
+provider exceptions and cancellation propagate just as in `analyze_cv()`.
+
+```python
+from ai.service import AIService
+
+# context is already materialized; no session is open during generation.
+evaluation = await AIService(mock_provider).evaluate_candidate(
+    "Python backend engineer; PostgreSQL experience preferred.", context,
+)
+print(evaluation.score, evaluation.assessment_coverage)
+```
+
+No evaluation data is stored in the CV-analysis table, and the existing CV-only
+workflow and its HTTP contracts remain unchanged. A future evaluation workflow
+will need explicit persistence/HTTP contracts and context-size policies; this
+slice does not truncate source data or add additional model calls.
 
 ## Document workflow and HTTP API
 
@@ -294,6 +383,12 @@ Run service, adapter, dependency, and lifecycle tests with mocked providers:
 
 ```bash
 .venv/bin/python -m pytest tests/test_ai_service.py tests/test_ai_provider.py tests/test_ai_dependencies.py tests/test_lifespan.py -q
+```
+
+Run dynamic-evaluation, mocked SDK, and deterministic-scoring tests:
+
+```bash
+.venv/bin/python -m pytest tests/test_candidate_evaluation.py tests/test_candidate_scoring.py -q
 ```
 
 Candidate-context tests cover provenance, deterministic JSON, read-only access,

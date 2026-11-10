@@ -2,7 +2,9 @@ import json
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import (
+    AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator,
+)
 
 from ai.output_schemas import CVAnalysis
 
@@ -54,3 +56,82 @@ class CandidateContext(BaseModel):
             self.model_dump(mode="json"), sort_keys=True, ensure_ascii=False,
             allow_nan=False, separators=(",", ":"),
         )
+
+
+CANDIDATE_EVALUATION_SCHEMA_VERSION = "1"
+
+AssessmentStatus = Literal["met", "partial", "not_met", "unknown"]
+
+
+class EvaluationEvidence(BaseModel):
+    """An exact source excerpt; profile evidence references its saved link UUID."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: Literal["pdf", "scraped_profile"]
+    link_id: UUID | None
+    quote: str = Field(min_length=1)
+
+    @field_validator("quote")
+    @classmethod
+    def reject_blank_quote(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Evidence quote cannot be blank")
+        return value
+
+    @model_validator(mode="after")
+    def validate_source_reference(self) -> "EvaluationEvidence":
+        if (self.source == "pdf") != (self.link_id is None):
+            raise ValueError("Only scraped profile evidence must specify a link_id")
+        return self
+
+
+class EvaluationCriterion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    criterion_id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    description: str = Field(min_length=1)
+    weight: float = Field(ge=0, le=100, allow_inf_nan=False, strict=True)
+    required: bool = Field(strict=True)
+    status: AssessmentStatus
+    evidence: list[EvaluationEvidence]
+    explanation: str = Field(min_length=1)
+
+    @field_validator("criterion_id", "name", "description", "explanation")
+    @classmethod
+    def strip_required_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Criterion text cannot be blank")
+        return value
+
+    @model_validator(mode="after")
+    def require_evidence_for_known_assessment(self) -> "EvaluationCriterion":
+        if self.status != "unknown" and not self.evidence:
+            raise ValueError("A known assessment requires supporting evidence")
+        return self
+
+
+class CandidateEvaluation(BaseModel):
+    """Generated rubric and assessments. Scores are added exclusively by Python."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    criteria: list[EvaluationCriterion] = Field(min_length=1)
+    summary: str = Field(min_length=1)
+
+    @field_validator("summary")
+    @classmethod
+    def strip_summary(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Evaluation summary cannot be blank")
+        return value
+
+
+class ScoredCandidateEvaluation(CandidateEvaluation):
+    """Application result with a 0–100 score and weight-based coverage percentage."""
+
+    score: float | None = Field(ge=0, le=100, allow_inf_nan=False)
+    assessment_coverage: float = Field(ge=0, le=100, allow_inf_nan=False)
