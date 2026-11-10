@@ -6,7 +6,7 @@ import sys
 import pytest
 
 
-@pytest.mark.parametrize("first_module", ["", "pdf.models", "scraper.models"])
+@pytest.mark.parametrize("first_module", ["", "pdf.models", "scraper.models", "ai.models"])
 def test_load_models_registers_existing_relationships_once_without_external_work(
     tmp_path, first_module,
 ):
@@ -38,20 +38,23 @@ with (
 
     load_models()
     tables = dict(Base.metadata.tables)
-    assert set(tables) == {'pdf_documents', 'pdf_links', 'scrape_results'}
+    assert set(tables) == {'pdf_documents', 'pdf_links', 'scrape_results', 'document_ai_analyses'}
     load_models()
     assert all(Base.metadata.tables[name] is table for name, table in tables.items())
     assert {mapper.class_.__name__ for mapper in Base.registry.mappers} == {
-        'PDFDocument', 'PDFLink', 'ScrapeResult',
+        'PDFDocument', 'PDFLink', 'ScrapeResult', 'DocumentAIAnalysis',
     }
 
     from pdf.models import PDFDocument, PDFLink
     from scraper.models import ScrapeResult
+    from ai.models import DocumentAIAnalysis
 
     configure_mappers()
     assert inspect(PDFDocument).relationships['links'].mapper.class_ is PDFLink
     assert inspect(PDFLink).relationships['scrape_result'].mapper.class_ is ScrapeResult
     assert inspect(ScrapeResult).relationships['link'].mapper.class_ is PDFLink
+    assert inspect(PDFDocument).relationships['ai_analyses'].mapper.class_ is DocumentAIAnalysis
+    assert inspect(DocumentAIAnalysis).relationships['document'].mapper.class_ is PDFDocument
 
 assert 'main' not in sys.modules
 assert 'pdf.parser' not in sys.modules
@@ -87,7 +90,7 @@ app = FastAPI(lifespan=lifecycle.lifespan)
 
 async def run():
     async with app.router.lifespan_context(app):
-        assert set(Base.metadata.tables) == {'pdf_documents', 'pdf_links', 'scrape_results'}
+        assert set(Base.metadata.tables) == {'pdf_documents', 'pdf_links', 'scrape_results', 'document_ai_analyses'}
         configure_mappers()
 
 with (

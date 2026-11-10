@@ -72,6 +72,7 @@ def test_upgrade_and_downgrade_preserve_existing_pdf_rows(postgres_engine):
         assert foreign_key["referred_columns"] == ["id"]
         assert foreign_key["options"]["ondelete"] == "CASCADE"
         assert inspector.get_check_constraints("scrape_results")[0]["name"] == "ck_scrape_results_status"
+        command.upgrade(config, "head")
         context = MigrationContext.configure(
             connection, opts={"compare_type": True, "compare_server_default": True},
         )

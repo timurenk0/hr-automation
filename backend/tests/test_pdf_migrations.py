@@ -22,7 +22,7 @@ from pdf.models import PDFDocument, PDFLink
 
 BACKEND = Path(__file__).resolve().parents[1]
 BASELINE = "0001_pdf_baseline"
-HEAD = "0002_scrape_results"
+HEAD = "0003_document_ai_analyses"
 
 
 def migration_config(connection) -> Config:
@@ -52,6 +52,7 @@ sql = output.getvalue()
 assert 'CREATE TABLE pdf_documents' in sql
 assert 'CREATE TABLE pdf_links' in sql
 assert 'CREATE TABLE scrape_results' in sql
+assert 'CREATE TABLE document_ai_analyses' in sql
 assert 'JSONB' in sql
 assert 'ck_scrape_results_status' in sql
 assert 'TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL' in sql
@@ -83,7 +84,7 @@ def test_postgres_head_matches_models_and_round_trips(postgres_engine):
         inspector = sa.inspect(connection)
 
         assert set(inspector.get_table_names()) == {
-            "pdf_documents", "pdf_links", "scrape_results", "alembic_version",
+            "pdf_documents", "pdf_links", "scrape_results", "document_ai_analyses", "alembic_version",
         }
         for table in ("pdf_documents", "pdf_links"):
             columns = inspector.get_columns(table)

@@ -1,5 +1,8 @@
 from pydantic import BaseModel, ConfigDict, Field
 
+
+CV_ANALYSIS_SCHEMA_VERSION = "1"
+
 ######################
 # FULLY AI-GENERATED #
 # OPEN TO DISCUSSION #

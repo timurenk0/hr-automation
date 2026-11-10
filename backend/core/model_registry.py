@@ -6,3 +6,4 @@ def load_models() -> None:
     """
     import pdf.models
     import scraper.models
+    import ai.models

@@ -14,6 +14,8 @@ the Docker image.
   or apply migrations.
 - AI provider and CV analysis modules exist under `ai/`, but no AI analysis
   endpoint is registered in the application.
+- CV results can be saved through `DocumentAIAnalysisRepository`, independently
+  of generation. See [AI persistence](ai/README.md) for metadata and transaction rules.
 
 The document listing endpoint is **`GET /api/pdf`**. The old `/api/pdf-parsed`
 endpoint and its in-memory storage have been removed. The frontend's
@@ -74,7 +76,7 @@ uvicorn main:app --reload --host 0.0.0.0 --port 8000
 For an existing database with tables created before Alembic, follow
 [migration setup and existing-database adoption](migrations/README.md) before
 running upgrades or stamping a revision. The current migrations create
-`pdf_documents`, `pdf_links`, and `scrape_results`.
+`pdf_documents`, `pdf_links`, `scrape_results`, and `document_ai_analyses`.
 
 To run the full stack instead, use these commands from the repository root:
 
@@ -179,15 +181,15 @@ still require `DATABASE_URL`, although this CLI does not connect to PostgreSQL.
 
 AI baseline stabilization removed the unused `PDFDocument.ai_analysis` mapping
 and premature PDF response field. The checked-in migrations never created that
-column; no migration or database column drop is needed. Any manually added
-`ai_analysis` column and its data remain untouched. Preserve such data for an
-explicit future transfer when the dedicated `document_ai_analyses` table is
-introduced; this baseline does not copy, delete, or create analysis storage.
+column; no database column drop is needed. Revision `0003_document_ai_analyses`
+creates a separate table for analysis results and provenance. Any manually added
+`ai_analysis` column and its data remain untouched; the migration does not infer
+missing provenance or automatically copy legacy JSON into the new table.
 
 ## Tests and type checking
 
-`core.model_registry.load_models()` explicitly imports the existing PDF and
-scraping models into the shared SQLAlchemy registry and metadata. Application
+`core.model_registry.load_models()` explicitly imports the PDF, scraping, and AI
+models into the shared SQLAlchemy registry and metadata. Application
 startup, Alembic, and test setup call it before ORM use. Standalone scripts should
 also call it before using relationships or `Base.metadata`. Add new model modules
 to this function; it does not create tables, run migrations, or open connections.

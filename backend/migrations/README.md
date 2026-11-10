@@ -22,15 +22,23 @@ Point `DATABASE_URL` at the intended empty database, then run:
 .venv/bin/alembic check
 ```
 
-The first command creates `pdf_documents`, `pdf_links`, `scrape_results`, and
-`alembic_version`. The second revision, `0002_scrape_results`, adds scraping
-outcomes without altering existing PDF tables.
+The first command creates `pdf_documents`, `pdf_links`, `scrape_results`,
+`document_ai_analyses`, and `alembic_version`. The second revision,
+`0002_scrape_results`, adds scraping outcomes. The third revision,
+`0003_document_ai_analyses`, adds CV results and provenance. Neither revision
+changes existing PDF columns or recreates PDF tables.
 It does not create the PostgreSQL database itself. From the repository root,
 the equivalent migration command for the existing Compose backend is:
 
 ```bash
 docker compose exec backend alembic upgrade head
 ```
+
+The AI revision preserves existing document, link, and scraping rows. It does
+not add, remove, or transfer data from a manually created `pdf_documents.ai_analysis`
+column. Legacy data requires an explicit future transfer with known provenance.
+Downgrading to `0002_scrape_results` removes only the analysis table and its
+indexes, including any analysis rows; use a disposable database for downgrade tests.
 
 ## Existing tables created before Alembic
 

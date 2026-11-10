@@ -1,3 +1,6 @@
+CV_ANALYSIS_PROMPT_VERSION = "1"
+
+
 CV_ANALYSIS_INSTRUCTIONS = """
 You are a professional CV information extraction system.
 
