@@ -1,5 +1,3 @@
-import json
-
 from ai.provider import AIProvider
 from ai.prompts import CANDIDATE_EVALUATION_INSTRUCTIONS, CV_ANALYSIS_INSTRUCTIONS
 from ai.output_schemas import CVAnalysis
@@ -38,9 +36,6 @@ class AIService:
         ):
             raise ValueError("Candidate context cannot be empty")
 
-        # Validate provider objects before Pydantic's JSON mode can turn NaN into null.
-        for profile in context.scraped_profiles:
-            json.dumps(profile.data, allow_nan=False)
         context_json = context.to_json()
         evaluation = await self._provider.generate_structured(
             instructions=CANDIDATE_EVALUATION_INSTRUCTIONS,

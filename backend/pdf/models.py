@@ -8,7 +8,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from core.database import Base
 
 if TYPE_CHECKING:
-    from ai.models import DocumentAIAnalysis
+    from ai.models import DocumentAIAnalysis, DocumentEvaluation
     from scraper.models import ScrapeResult
 
 # follow the parser's output structure.
@@ -30,6 +30,9 @@ class PDFDocument(Base):
         back_populates="document", cascade="all, delete-orphan", passive_deletes=True
     )
     ai_analyses: Mapped[list["DocumentAIAnalysis"]] = relationship(
+        back_populates="document", cascade="all, delete-orphan", passive_deletes=True,
+    )
+    evaluations: Mapped[list["DocumentEvaluation"]] = relationship(
         back_populates="document", cascade="all, delete-orphan", passive_deletes=True,
     )
 

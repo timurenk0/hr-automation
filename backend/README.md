@@ -10,14 +10,16 @@ the Docker image.
   through SQLAlchemy. Documents and their links receive persistent UUIDs.
 - Scraping APIs execute providers, cache their results in PostgreSQL, and expose
   saved outcomes without running providers again.
-- Alembic manages the PDF and scraping tables. Startup does not create tables
+- Alembic manages the PDF, scraping, AI-analysis, and evaluation tables. Startup does not create tables
   or apply migrations.
 - AI endpoints analyze saved PDF text, reuse matching persisted results, and
   support refresh. Cached analyses remain available without OpenAI credentials.
   See [AI workflow and persistence](ai/README.md) for metadata and transaction rules.
 - A read-only candidate-context builder combines PDF text and cached GitHub/LinkedIn
-  payloads with source provenance. It is available to application callers and is
-  not yet wired into generation, evaluation, or an HTTP endpoint.
+  payloads with source provenance. Job-evaluation endpoints use that context,
+  generate criteria and assessments in one AI invocation, calculate scores in
+  Python, and persist the evaluation and input snapshot. See the
+  [evaluation API](ai/README.md#evaluation-http-workflow) for request and cache semantics.
 
 The document listing endpoint is **`GET /api/pdf`**. The old `/api/pdf-parsed`
 endpoint and its in-memory storage have been removed. The frontend's
@@ -195,6 +197,13 @@ column; no database column drop is needed. Revision `0003_document_ai_analyses`
 creates a separate table for analysis results and provenance. Any manually added
 `ai_analysis` column and its data remain untouched; the migration does not infer
 missing provenance or automatically copy legacy JSON into the new table.
+
+Revision `0004_document_evaluations` adds separate append-only job evaluations;
+the existing CV analysis, PDF, and scraping contracts remain unchanged. Apply it
+explicitly with `.venv/bin/alembic upgrade head` from `backend/`. Evaluations are
+available through POST/GET `/api/pdf/{document_id}/evaluations` and GET
+`/api/pdf/{document_id}/evaluations/{evaluation_id}`. Saved evaluations and cache
+hits remain readable without OpenAI credentials. Evaluation never starts scraping.
 
 ## Tests and type checking
 

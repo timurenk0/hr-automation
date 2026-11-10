@@ -23,10 +23,14 @@ Point `DATABASE_URL` at the intended empty database, then run:
 ```
 
 The first command creates `pdf_documents`, `pdf_links`, `scrape_results`,
-`document_ai_analyses`, and `alembic_version`. The second revision,
+`document_ai_analyses`, `document_evaluations`, and `alembic_version`. The second revision,
 `0002_scrape_results`, adds scraping outcomes. The third revision,
-`0003_document_ai_analyses`, adds CV results and provenance. Neither revision
-changes existing PDF columns or recreates PDF tables.
+`0003_document_ai_analyses`, adds CV results and provenance. The fourth revision,
+`0004_document_evaluations`, adds job-specific evaluations with JSONB results and
+candidate snapshots, input hashes, and model/prompt/schema metadata. It is needed
+because CV-analysis persistence cannot represent a job evaluation's different
+payload and cache identity. These revisions do not change existing PDF columns
+or recreate existing tables.
 It does not create the PostgreSQL database itself. From the repository root,
 the equivalent migration command for the existing Compose backend is:
 
@@ -174,3 +178,14 @@ For a database already at `0001_pdf_baseline`, use `.venv/bin/alembic upgrade he
 to add `scrape_results`. Do not stamp the second revision to bypass its table
 creation. A downgrade to `0001_pdf_baseline` removes only scraping results; it
 retains PDF documents and links. Downgrade tests run only in disposable schemas.
+
+For a database at `0003_document_ai_analyses`, run `.venv/bin/alembic upgrade head`
+to create `document_evaluations`; do not stamp the fourth revision. Its downgrade
+to `0003_document_ai_analyses` removes only the evaluation table and its indexes,
+preserving PDF, scraping, and CV-analysis records. Only exercise that downgrade
+in a disposable database: it deletes evaluation history.
+
+```bash
+PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:5432/test-db' \
+  .venv/bin/python -m pytest tests/test_evaluation_migrations.py tests/test_evaluation_repository.py -q
+```

@@ -6,6 +6,7 @@ from openai import AsyncOpenAI
 from sqlalchemy.orm import Session
 
 from ai.adapters.openai import OpenAIProvider
+from ai.context import CandidateContextBuilder
 from ai.exceptions import AIUnavailableError
 from ai.provider import AIProvider
 from ai.service import AIService
@@ -57,9 +58,18 @@ def get_ai_generation_factory(
     return generation_factory
 
 
+def get_candidate_context_builder(
+    sessions: Annotated[Callable[[], Session], Depends(get_ai_session_factory)],
+) -> CandidateContextBuilder:
+    return CandidateContextBuilder(sessions)
+
+
 def get_document_ai_workflow(
     sessions: Annotated[Callable[[], Session], Depends(get_ai_session_factory)],
     generation: Annotated[Callable[[], AIService], Depends(get_ai_generation_factory)],
     settings: Annotated[Settings, Depends(get_settings)],
+    context_builder: Annotated[CandidateContextBuilder, Depends(get_candidate_context_builder)],
 ) -> DocumentAIWorkflow:
-    return DocumentAIWorkflow(sessions, generation, model_name=settings.openai_model)
+    return DocumentAIWorkflow(
+        sessions, generation, model_name=settings.openai_model, context_builder=context_builder,
+    )

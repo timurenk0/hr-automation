@@ -122,9 +122,9 @@ snapshot across concurrent document/scrape updates.
 a complete job-specific rubric and candidate assessment with one
 `generate_structured()` invocation. It uses the existing provider and configured
 OpenAI client; no second rubric-generation, scoring, or repair call is made.
-The client's existing transport retry policy is unchanged. Evaluation is available
-to application callers only; no evaluation HTTP endpoint, persistence, background
-execution, or automatic scraping is introduced.
+The client's existing transport retry policy is unchanged. The document workflow
+exposes this operation through the evaluation endpoints below and persists its
+result. No background execution or automatic scraping is introduced.
 
 The job description must be a nonblank string. The context must validate as a
 `CandidateContext` and contain nonblank PDF text or a nonempty saved profile
@@ -200,9 +200,107 @@ print(evaluation.score, evaluation.assessment_coverage)
 ```
 
 No evaluation data is stored in the CV-analysis table, and the existing CV-only
-workflow and its HTTP contracts remain unchanged. A future evaluation workflow
-will need explicit persistence/HTTP contracts and context-size policies; this
-slice does not truncate source data or add additional model calls.
+workflow and its HTTP contracts remain unchanged. Input-size policies remain a
+future concern; the workflow does not truncate source data or add model calls.
+
+## Evaluation HTTP workflow
+
+The same `DocumentAIWorkflow` now exposes `evaluate_document(document_id,
+job_description, refresh=False)`, `list_evaluations(document_id)`, and
+`get_evaluation(document_id, evaluation_id)`. The existing AI router registers:
+
+| Method and path | Behavior |
+| --- | --- |
+| `POST /api/pdf/{document_id}/evaluations` | Reuse an exact cache match or generate, score, and save a new evaluation |
+| `GET /api/pdf/{document_id}/evaluations` | List the document's saved evaluations, newest first |
+| `GET /api/pdf/{document_id}/evaluations/{evaluation_id}` | Read one evaluation belonging to that document |
+
+All completed operations return HTTP 200. POST requires a JSON object:
+
+```json
+{
+  "job_description": "Python backend developer; PostgreSQL experience preferred.",
+  "refresh": false
+}
+```
+
+`EvaluateDocumentRequest` strips surrounding job whitespace, preserves internal
+whitespace, rejects blank descriptions and extra fields, and accepts a JSON
+boolean for refresh. There is currently no include-scraping flag: the context
+builder includes eligible saved sources automatically, without executing providers.
+
+POST and detail GET return `DocumentEvaluationRead`; list GET returns a top-level
+array of the same objects, or `[]` for an existing document without evaluations:
+
+```text
+id, document_id: UUID
+job_description: stripped input job text
+result: ScoredCandidateEvaluation
+    criteria, summary, score, assessment_coverage
+candidate_context: exact CandidateContext snapshot used for generation
+job_description_hash, context_hash: SHA-256 input fingerprints
+model_name, prompt_version, schema_version: generation metadata
+created_at: timezone-aware timestamp
+```
+
+Provenance includes the PDF text and each included profile's original URL, link
+UUID, complete structured payload, provider (possibly null), successful scrape
+timestamp, and latest-attempt freshness metadata. These are historical snapshots;
+GET never rebuilds them from current PDF/scrape rows or recalculates old scores.
+Evaluation IDs cannot be used under another document's URL.
+
+The cache key includes document UUID, stripped job hash, the deterministic context
+JSON hash, configured model, and evaluation prompt/schema versions. Changes to
+PDF text, included source payloads, URLs, source identities, timestamps, or recorded
+freshness invalidate reuse. A failed refresh of scraping can therefore invalidate
+an evaluation cache even when successful profile data was retained. Dictionary
+key order and surrounding job/PDF whitespace do not change the normalized input.
+No time-based expiry is imposed. When the scoring contract changes, bump the
+evaluation schema version so earlier scores are not reused for the new formula.
+
+Read operations run in worker threads: the context builder opens/closes its own
+read session, and cache lookup completes in another short read phase. Only
+materialized context/response schemas cross threads. On a cache miss, the lazy
+generation factory resolves the lifespan-managed client after reads are closed;
+`AIService` generates, validates evidence, and scores once. A fresh write worker
+inserts the record through `DocumentEvaluationRepository`, builds the typed
+response, and commits once. The repository flushes but never commits. Write
+failures roll back and return storage errors; provider/validation failures create
+no evaluation record and leave earlier history intact. Refresh always inserts.
+
+GET and cache-hit POST work with no OpenAI credentials. Generating without the
+shared client returns 503 `AI_UNAVAILABLE`. Invalid request syntax/UUIDs return
+422 `REQUEST_VALIDATION_FAILED`; missing documents return 404 `PDF_NOT_FOUND`;
+missing or differently scoped evaluations return 404 `AI_EVALUATION_NOT_FOUND`.
+Empty candidate information returns 422 `AI_INVALID_CANDIDATE_CONTEXT`. Provider,
+refusal, and generated-validation failures return 502
+`AI_EVALUATION_GENERATION_FAILED`. Storage errors retain the existing
+`PDF_DATABASE_UNAVAILABLE` (503) / `PDF_PERSISTENCE_FAILED` (500) mappings.
+All errors use the existing envelope and exclude internal exception messages.
+
+`document_evaluations` is separate from `document_ai_analyses`: each row stores
+its UUID, required document FK with `ON DELETE CASCADE`, job text/hash, context
+JSONB/hash, scored result JSONB, model/version strings, and database-default
+timezone-aware `created_at`. Nonunique composite indexes support document listing
+and exact cache lookup, ordered `created_at DESC, id DESC`. Concurrent cache misses
+can generate separate valid records; no locking or unique cache constraint is
+introduced. Listing is currently unpaginated. Request-bound evaluation remains
+subject to HTTP client/proxy/server timeouts; input length is not silently reduced.
+
+Evaluation persistence did not exist before this integration. Apply the new,
+additive revision explicitly from `backend/`:
+
+```bash
+.venv/bin/alembic upgrade head
+.venv/bin/alembic check
+```
+
+Revision `0004_document_evaluations` follows `0003_document_ai_analyses` and changes
+no older tables. Existing CV records remain readable under the original endpoints.
+No existing migration was edited. Downgrade removes evaluation history only and is
+tested exclusively in disposable schemas. Tests can override
+`get_document_ai_workflow`, `get_candidate_context_builder`,
+`get_ai_session_factory`, or the lazy `get_ai_generation_factory`.
 
 ## Document workflow and HTTP API
 
@@ -405,4 +503,11 @@ Run workflow/HTTP integration tests using the same disposable PostgreSQL URL:
 ```bash
 PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:5432/test-db' \
   .venv/bin/python -m pytest tests/test_ai_router.py tests/test_ai_workflow_postgres.py -q
+```
+
+Run job-evaluation persistence, migration, API, and end-to-end tests with the same setup:
+
+```bash
+PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:5432/test-db' \
+  .venv/bin/python -m pytest tests/test_evaluation_repository.py tests/test_evaluation_migrations.py tests/test_evaluation_router.py tests/test_evaluation_workflow_postgres.py -q
 ```

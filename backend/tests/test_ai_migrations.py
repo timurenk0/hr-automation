@@ -34,7 +34,7 @@ def test_analysis_revision_follows_scraping_revision():
     revision = ScriptDirectory.from_config(config_for()).get_revision(REVISION)
     assert revision is not None
     assert revision.down_revision == PREVIOUS
-    assert ScriptDirectory.from_config(config_for()).get_current_head() == REVISION
+    assert ScriptDirectory.from_config(config_for()).get_current_head() == "0004_document_evaluations"
 
 
 def test_analysis_upgrade_and_downgrade_preserve_pdf_and_scraping_data(postgres_engine):
@@ -89,6 +89,8 @@ def test_analysis_upgrade_and_downgrade_preserve_pdf_and_scraping_data(postgres_
         ]
         assert all(not index["unique"] for index in indexes.values())
         assert "ai_analysis" not in {column["name"] for column in inspector.get_columns("pdf_documents")}
+        # Inspect the original revision above, then compare all models at head.
+        command.upgrade(config, "head")
         context = MigrationContext.configure(
             connection, opts={"compare_type": True, "compare_server_default": True},
         )
@@ -116,5 +118,5 @@ def test_analysis_upgrade_and_downgrade_preserve_pdf_and_scraping_data(postgres_
         result = session.get(ScrapeResult, link_id)
         assert result is not None and result.data == {"profile": {"name": "Alice"}}
     with postgres_engine.begin() as connection:
-        command.upgrade(config_for(connection), REVISION)
+        command.upgrade(config_for(connection), "head")
         command.check(config_for(connection))

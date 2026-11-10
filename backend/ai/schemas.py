@@ -52,6 +52,10 @@ class CandidateContext(BaseModel):
 
     def to_json(self) -> str:
         """Serialize nested payloads with stable key order and no generated timestamps."""
+        # JSON-mode serialization can turn nonfinite floats into null. Reject
+        # invalid provider data first so different inputs cannot share that hash.
+        for profile in self.scraped_profiles:
+            json.dumps(profile.data, allow_nan=False)
         return json.dumps(
             self.model_dump(mode="json"), sort_keys=True, ensure_ascii=False,
             allow_nan=False, separators=(",", ":"),
@@ -135,3 +139,34 @@ class ScoredCandidateEvaluation(CandidateEvaluation):
 
     score: float | None = Field(ge=0, le=100, allow_inf_nan=False)
     assessment_coverage: float = Field(ge=0, le=100, allow_inf_nan=False)
+
+
+class EvaluateDocumentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    job_description: str = Field(min_length=1)
+    refresh: bool = Field(default=False, strict=True)
+
+    @field_validator("job_description")
+    @classmethod
+    def normalize_job_description(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Job description cannot be blank")
+        return value
+
+
+class DocumentEvaluationRead(BaseModel):
+    """A saved evaluation and its immutable input and generation provenance."""
+
+    id: UUID
+    document_id: UUID
+    job_description: str
+    result: ScoredCandidateEvaluation
+    candidate_context: CandidateContext
+    job_description_hash: str
+    context_hash: str
+    model_name: str
+    prompt_version: str
+    schema_version: str
+    created_at: AwareDatetime
