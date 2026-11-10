@@ -15,6 +15,9 @@ the Docker image.
 - AI endpoints analyze saved PDF text, reuse matching persisted results, and
   support refresh. Cached analyses remain available without OpenAI credentials.
   See [AI workflow and persistence](ai/README.md) for metadata and transaction rules.
+- A read-only candidate-context builder combines PDF text and cached GitHub/LinkedIn
+  payloads with source provenance. It is available to application callers and is
+  not yet wired into generation, evaluation, or an HTTP endpoint.
 
 The document listing endpoint is **`GET /api/pdf`**. The old `/api/pdf-parsed`
 endpoint and its in-memory storage have been removed. The frontend's

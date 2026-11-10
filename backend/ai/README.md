@@ -6,6 +6,7 @@ ai/
 ├── models.py
 ├── output_schemas.py
 ├── schemas.py
+├── context.py
 ├── repository.py
 ├── service.py
 ├── workflow.py
@@ -30,8 +31,9 @@ is preserved. Provider and schema-validation errors propagate to the caller.
 and returns `output_parsed`, raising `RuntimeError` when no structured output is
 available. `output_schemas.py` owns `CVAnalysis`, its nested output models, and
 `CV_ANALYSIS_SCHEMA_VERSION`; `prompts.py` owns the instructions and prompt version.
-`schemas.py` defines the HTTP request/response envelopes. Its response references
-`CVAnalysis` for the nested result, keeping the payload definition in one place.
+`schemas.py` defines HTTP request/response envelopes and candidate-context input
+models. Its analysis response references `CVAnalysis` for the nested result,
+keeping the payload definition in one place.
 Generation and persistence import output schemas directly without depending on
 HTTP request/response models.
 
@@ -40,6 +42,78 @@ model and shared client. The application lifespan initializes the optional clien
 only for a nonblank key and closes it on shutdown. The document workflow receives
 a lazy generation factory, so cached POST responses and GET requests do not require
 credentials. The CLI remains retired.
+
+## Candidate context
+
+`CandidateContextBuilder` in `context.py` combines saved PDF text and successful
+cached GitHub/LinkedIn payloads without calling providers, OpenAI, or scoring code.
+It does not change the CV analysis workflow or add an HTTP endpoint. Construct it
+with a session factory, then call `build(document_id)` from synchronous code or
+`await build_async(document_id)` from asynchronous code. The async entry point
+offloads the complete read, including session creation and cleanup, to a worker.
+
+The builder uses `PDFRepository.get_by_id()` and its eagerly loaded links, then
+batch-loads results through `ScrapeResultRepository.get_by_link_ids()`. There is
+no query per source. The returned `CandidateContext` contains:
+
+```text
+document_id: UUID
+pdf_text: str
+scraped_profiles: list[CandidateScrapedProfile]
+    link_id: UUID
+    url: original saved URL
+    provider: github | linkedin_apify | null
+    scraped_at: original successful scrape timestamp
+    data: complete nested provider object
+    freshness:
+        latest_attempt_status: succeeded | failed | skipped
+        attempted_at: latest attempt timestamp
+        uses_retained_success: bool
+```
+
+PDF text is stripped exactly as in `AIService.analyze_cv()`; internal whitespace
+and content are preserved. Empty text and an empty profile collection are valid
+contexts. A missing document raises the existing `PDFNotFoundError`. The builder
+does not create placeholder rows, commit, refresh, reparse PDFs, or modify saved
+data. It returns fully materialized Pydantic data after closing the session.
+
+A source must have both an object payload and a non-null successful `scraped_at`.
+A failed first attempt is excluded. A failed or skipped latest attempt with retained
+successful data is included, preserving the successful timestamp and separately
+reporting the latest attempt's status/time. Empty successful objects are allowed.
+Freshness reports saved facts, with no arbitrary age-based expiry or current-time
+field; consumers may apply an explicit future freshness policy to these timestamps.
+
+The existing pure URL classifier limits sources to supported GitHub profiles/repos
+and LinkedIn personal profiles. Recorded providers must match the validated source;
+unsupported URLs, lookalike hosts, unrelated providers, and provider/URL conflicts
+are excluded. Saved platform labels do not determine inclusion. Original URLs and
+payloads are never replaced with canonical URLs or flattened summaries.
+
+A skipped outcome can clear the stored provider while retaining successful data.
+Such a payload is included for a validated source URL with `provider=null`, as
+explicitly unknown. The builder does not invent a provider name or recover lost
+historical provenance. Each payload remains tied to its exact saved link UUID, so
+rows from other documents cannot be assigned to the candidate.
+
+Sources sort by original URL, then link UUID. Each saved link remains a distinct
+source, even when two URLs identify equivalent profiles. `context.to_json()` sorts
+object keys recursively, retains list order and Unicode, and rejects non-JSON
+numeric values. Rebuilding unchanged saved data therefore produces the same JSON.
+Payloads are deep-copied, so caller mutations do not affect stored ORM JSON.
+All CV and profile content remains untrusted source data for future AI prompts.
+
+```python
+from ai.context import CandidateContextBuilder
+
+builder = CandidateContextBuilder(session_factory)
+context = await builder.build_async(document_id)
+serialized_context = context.to_json()
+```
+
+No database schema, provider, or context-persistence layer is introduced. The
+existing read-committed database isolation is retained; this is not a locked
+snapshot across concurrent document/scrape updates.
 
 ## Document workflow and HTTP API
 
@@ -220,6 +294,15 @@ Run service, adapter, dependency, and lifecycle tests with mocked providers:
 
 ```bash
 .venv/bin/python -m pytest tests/test_ai_service.py tests/test_ai_provider.py tests/test_ai_dependencies.py tests/test_lifespan.py -q
+```
+
+Candidate-context tests cover provenance, deterministic JSON, read-only access,
+thread boundaries, and retained-success behavior using the same dedicated test
+database setup:
+
+```bash
+PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:5432/test-db' \
+  .venv/bin/python -m pytest tests/test_candidate_context.py tests/test_candidate_context_postgres.py -q
 ```
 
 Run workflow/HTTP integration tests using the same disposable PostgreSQL URL:
