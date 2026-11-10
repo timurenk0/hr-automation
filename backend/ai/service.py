@@ -1,26 +1,14 @@
 from ai.provider import AIProvider
-from ai.prompts import CANDIDATE_EVALUATION_INSTRUCTIONS, CV_ANALYSIS_INSTRUCTIONS
-from ai.output_schemas import CVAnalysis
+from ai.prompts import CANDIDATE_EVALUATION_INSTRUCTIONS
 from ai.schemas import CandidateContext, CandidateEvaluation, ScoredCandidateEvaluation
 from ai.scoring import score_evaluation
 
 
 class AIService:
-    """Generate structured CV analyses and job evaluations through an injected provider."""
+    """Generate job-specific candidate evaluations through an injected provider."""
 
     def __init__(self, provider: AIProvider) -> None:
         self._provider = provider
-
-    async def analyze_cv(self, cv_text: str) -> CVAnalysis:
-        """Reject blank text and analyze the surrounding-whitespace-stripped input."""
-        if not cv_text or not cv_text.strip():
-            raise ValueError("CV text cannot be empty")
-
-        return await self._provider.generate_structured(
-            instructions=CV_ANALYSIS_INSTRUCTIONS,
-            input_text=cv_text.strip(),
-            output_schema=CVAnalysis,
-        )
 
     async def evaluate_candidate(
         self, job_description: str, candidate_context: CandidateContext,

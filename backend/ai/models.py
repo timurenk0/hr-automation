@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
 
 class DocumentAIAnalysis(Base):
-    """One saved CV analysis with metadata identifying its input and generation."""
+    """Historical CV-analysis table retained for schema and data preservation only."""
 
     __tablename__ = "document_ai_analyses"
     __table_args__ = (

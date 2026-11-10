@@ -10,8 +10,8 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
-from ai.repository import DocumentAIAnalysisRepository
-from ai.output_schemas import CandidateIdentity, CVAnalysis
+from ai.models import DocumentAIAnalysis
+from ai.repository import hash_source_text
 from core.database import Base
 from pdf.models import PDFDocument, PDFLink
 from scraper.models import ScrapeResult
@@ -98,10 +98,12 @@ def test_analysis_upgrade_and_downgrade_preserve_pdf_and_scraping_data(postgres_
         command.check(config)
 
     with Session(postgres_engine) as session:
-        row = DocumentAIAnalysisRepository(session).create(
-            document_id, analysis=CVAnalysis(identity=CandidateIdentity(name="Alice")),
-            analyzed_text="Alice", model_name="test-model", prompt_version="1", schema_version="1",
+        row = DocumentAIAnalysis(
+            document_id=document_id, result={"identity": {"name": "Alice"}},
+            source_hash=hash_source_text("Alice"), model_name="test-model", prompt_version="1", schema_version="1",
         )
+        session.add(row)
+        session.flush()
         assert row.id is not None
         session.commit()
 

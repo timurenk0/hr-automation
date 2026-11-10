@@ -11,8 +11,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from ai.models import DocumentAIAnalysis
-from ai.repository import DocumentAIAnalysisRepository
-from ai.output_schemas import CVAnalysis, CandidateIdentity
+from ai.repository import hash_source_text
 from core.database import Base
 from pdf.models import PDFDocument, PDFLink
 from scraper.models import ScrapeResult
@@ -48,10 +47,12 @@ def test_evaluation_upgrade_downgrade_and_older_data_preservation(postgres_engin
         ScrapeResultRepository(session).upsert_result(
             link_id, provider="github", status="succeeded", data={"profile": {"language": "Python"}},
         )
-        analysis = DocumentAIAnalysisRepository(session).create(
-            document_id, analysis=CVAnalysis(identity=CandidateIdentity(name="Alice")),
-            analyzed_text="Python", model_name="test", prompt_version="1", schema_version="1",
+        analysis = DocumentAIAnalysis(
+            document_id=document_id, result={"identity": {"name": "Alice"}},
+            source_hash=hash_source_text("Python"), model_name="test", prompt_version="1", schema_version="1",
         )
+        session.add(analysis)
+        session.flush()
         analysis_id = analysis.id
         session.commit()
 

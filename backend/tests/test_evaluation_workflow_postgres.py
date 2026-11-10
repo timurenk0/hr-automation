@@ -1,9 +1,14 @@
+import asyncio
+from threading import get_ident
+from types import SimpleNamespace
 import json
 from datetime import datetime, timezone
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI
+from openai import AsyncOpenAI
+from pydantic import SecretStr
 from fastapi.testclient import TestClient
 import pytest
 import sqlalchemy as sa
@@ -12,18 +17,122 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from ai.dependencies import get_ai_session_factory, get_document_ai_workflow
-from ai.models import DocumentEvaluation
+from ai.models import DocumentAIAnalysis, DocumentEvaluation
 from ai.prompts import CANDIDATE_EVALUATION_INSTRUCTIONS
 from ai.repository import hash_source_text
 from ai.router import router
 from ai.schemas import CandidateContext, CandidateEvaluation
 from ai.workflow import DocumentAIWorkflow
-from core.config import get_settings
+from core.config import Settings, get_settings
+from core import lifespan as lifecycle
+from core.database import get_db
 from core.exception_handlers import register_exception_handlers
 from pdf.models import PDFDocument, PDFLink
 from scraper.repository import ScrapeResultRepository
 from scraper.dependencies import get_scrape_session_factory
-from tests.test_ai_workflow_postgres import context, seed_document
+
+
+@pytest.fixture
+def context(migrated_postgres_engine, monkeypatch):
+    from main import app
+
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    state = SimpleNamespace(
+        engine=migrated_postgres_engine, app=app, sessions=[], failure=None, commit_failure=None,
+        provider_output=generated(), loop_thread=None,
+        during_generation=None,
+    )
+    state.settings = Settings(
+        database_url="postgresql+psycopg://test:test@invalid/test",
+        openai_api_key=SecretStr("test-only-key"), openai_model="test-model",
+    )
+
+    class TrackingSession(Session):
+        def __init__(self):
+            super().__init__(state.engine, autoflush=False)
+            self.owner = get_ident()
+            self.closed = False
+            self.operations = []
+            state.sessions.append(self)
+
+        def record(self, operation):
+            assert get_ident() == self.owner
+            self.operations.append(operation)
+
+        def add(self, instance, **kwargs):
+            self.record("add")
+            return super().add(instance, **kwargs)
+
+        def scalars(self, *args, **kwargs):
+            self.record("read")
+            return super().scalars(*args, **kwargs)
+
+        def flush(self, *args, **kwargs):
+            self.record("flush")
+            return super().flush(*args, **kwargs)
+
+        def commit(self):
+            self.record("commit")
+            if state.commit_failure is not None:
+                raise state.commit_failure
+            return super().commit()
+
+        def rollback(self):
+            self.record("rollback")
+            return super().rollback()
+
+        def close(self):
+            self.record("close")
+            super().close()
+            self.closed = True
+
+    async def parse(**kwargs):
+        state.loop_thread = get_ident()
+        assert all(session.closed and session.owner != state.loop_thread for session in state.sessions)
+        assert state.engine.pool.checkedout() == 0
+        await asyncio.sleep(0)
+        if state.during_generation is not None:
+            state.during_generation()
+        if state.failure is not None:
+            raise state.failure
+        return SimpleNamespace(output_parsed=state.provider_output)
+
+    state.client = Mock(spec=AsyncOpenAI)
+    state.client.close = AsyncMock()
+    state.client.responses = SimpleNamespace(parse=AsyncMock(side_effect=parse))
+    state.factory = TrackingSession
+    monkeypatch.setattr(lifecycle, "get_settings", lambda: state.settings)
+    monkeypatch.setattr(lifecycle, "get_engine", lambda: state.engine)
+    monkeypatch.setattr(lifecycle, "AsyncOpenAI", Mock(return_value=state.client))
+
+    def get_test_db():
+        with TrackingSession() as session:
+            yield session
+
+    overrides = app.dependency_overrides.copy()
+    app.dependency_overrides[get_settings] = lambda: state.settings
+    app.dependency_overrides[get_ai_session_factory] = lambda: TrackingSession
+    app.dependency_overrides[get_db] = get_test_db
+    try:
+        with TestClient(app, raise_server_exceptions=False) as http:
+            state.http = http
+            yield state
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(overrides)
+    assert all(session.closed for session in state.sessions)
+
+
+
+def seed_document(context, text="  Alice\nPython  "):
+    with Session(context.engine) as session:
+        document = PDFDocument(filename="cv.pdf", content=text)
+        session.add(document)
+        session.flush()
+        identity = document.id
+        session.commit()
+    return identity
+
 
 
 @pytest.fixture(autouse=True)
@@ -85,7 +194,7 @@ def test_upload_evaluate_cache_refresh_and_restart_read(
     assert uploaded.status_code == 201
     identity = UUID(uploaded.json()["id"])
     source_ids = seed_sources(context, identity, github_profile_payload, linkedin_payload)
-    context.analysis = generated(link_id=source_ids[1])
+    context.provider_output = generated(link_id=source_ids[1])
     before = len(context.sessions)
 
     response = post(context, identity, job="  Python developer \n")
@@ -118,7 +227,7 @@ def test_upload_evaluate_cache_refresh_and_restart_read(
 
     assert post(context, identity).json() == first
     assert context.client.responses.parse.await_count == 1
-    context.analysis = generated(status="partial")
+    context.provider_output = generated(status="partial")
     refreshed = post(context, identity, refresh=True)
     assert refreshed.status_code == 200, refreshed.text
     second = refreshed.json()
@@ -146,7 +255,7 @@ def test_upload_evaluate_cache_refresh_and_restart_read(
 
 def test_missing_credentials_only_affect_cache_misses(context):
     identity = seed_document(context)
-    context.analysis = generated()
+    context.provider_output = generated()
     first = post(context, identity).json()
     context.app.state.openai_client = None
     context.settings.openai_api_key = None
@@ -164,7 +273,7 @@ def test_missing_credentials_only_affect_cache_misses(context):
 def test_cache_invalidates_changed_input_or_version(context, change, github_profile_payload, linkedin_payload):
     identity = seed_document(context)
     source_ids = seed_sources(context, identity, github_profile_payload, linkedin_payload)
-    context.analysis = generated()
+    context.provider_output = generated()
     first = post(context, identity).json()
     job = "Python developer"
     if change == "job":
@@ -202,7 +311,7 @@ def test_cache_invalidates_changed_input_or_version(context, change, github_prof
 
 def test_unknown_assessment_persists_null_score_and_coverage(context):
     identity = seed_document(context)
-    context.analysis = generated("Rust", status="unknown")
+    context.provider_output = generated("Rust", status="unknown")
     response = post(context, identity, job="Rust developer")
     assert response.status_code == 200
     saved = response.json()
@@ -215,16 +324,16 @@ def test_unknown_assessment_persists_null_score_and_coverage(context):
 @pytest.mark.parametrize("failure", ["exception", "timeout", "malformed", "weights", "evidence"])
 def test_failed_regeneration_preserves_history_and_has_no_partial_writes(context, failure, caplog):
     identity = seed_document(context)
-    context.analysis = generated()
+    context.provider_output = generated()
     saved = post(context, identity).json()
     if failure in {"exception", "timeout"}:
         context.failure = (TimeoutError if failure == "timeout" else RuntimeError)("secret-candidate-and-token")
     elif failure == "malformed":
-        context.analysis = CandidateEvaluation.model_construct(criteria=[], summary="Invalid")
+        context.provider_output = CandidateEvaluation.model_construct(criteria=[], summary="Invalid")
     elif failure == "weights":
-        context.analysis.criteria[0].weight = 99
+        context.provider_output.criteria[0].weight = 99
     else:
-        context.analysis.criteria[0].evidence[0].quote = "Invented qualification"
+        context.provider_output.criteria[0].evidence[0].quote = "Invented qualification"
     response = post(context, identity, refresh=True)
     assert response.status_code == 502
     assert response.json()["error"]["code"] == "AI_EVALUATION_GENERATION_FAILED"
@@ -241,7 +350,7 @@ def test_failed_regeneration_preserves_history_and_has_no_partial_writes(context
 ])
 def test_commit_failure_rolls_back_and_never_returns_success(context, failure, status, caplog):
     identity = seed_document(context)
-    context.analysis = generated()
+    context.provider_output = generated()
     saved = post(context, identity).json()
     context.commit_failure = failure
     response = post(context, identity, refresh=True)
@@ -254,7 +363,7 @@ def test_commit_failure_rolls_back_and_never_returns_success(context, failure, s
 
 def test_gets_are_read_only_and_do_not_rebuild_changed_context(context):
     identity = seed_document(context)
-    context.analysis = generated()
+    context.provider_output = generated()
     saved = post(context, identity).json()
     with Session(context.engine) as session:
         session.execute(sa.update(PDFDocument).where(PDFDocument.id == identity).values(content="Changed CV"))
@@ -277,7 +386,7 @@ def test_gets_are_read_only_and_do_not_rebuild_changed_context(context):
 def test_missing_documents_evaluations_and_cross_document_access(context):
     identity = seed_document(context)
     other = seed_document(context)
-    context.analysis = generated()
+    context.provider_output = generated()
     saved = post(context, identity).json()
     assert context.http.get(f"/api/pdf/{other}/evaluations").json() == []
     for url in [f"/api/pdf/{identity}/evaluations/{uuid4()}", f"/api/pdf/{other}/evaluations/{saved['id']}"]:
@@ -299,8 +408,127 @@ def test_empty_pdf_rejected_but_cached_profile_only_input_is_valid(context, gith
     assert response.json()["error"]["code"] == "AI_INVALID_CANDIDATE_CONTEXT"
     context.client.responses.parse.assert_not_awaited()
     source_ids = seed_sources(context, identity, github_profile_payload, linkedin_payload)
-    context.analysis = generated(link_id=source_ids[0])
+    context.provider_output = generated(link_id=source_ids[0])
     response = post(context, identity)
     assert response.status_code == 200, response.text
     assert response.json()["candidate_context"]["pdf_text"] == ""
     assert count(context) == 1
+
+
+def test_normalized_pdf_and_job_whitespace_reuse_cached_evaluation(context):
+    identity = seed_document(context)
+    saved = post(context, identity).json()
+    with Session(context.engine) as session:
+        session.execute(sa.update(PDFDocument).where(PDFDocument.id == identity).values(
+            content="\n\tAlice\nPython \n",
+        ))
+        session.commit()
+    assert post(context, identity, job="\n Python developer \t").json() == saved
+    context.client.responses.parse.assert_awaited_once()
+    assert count(context) == 1
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+def test_first_generation_failure_creates_no_evaluation(context, malformed):
+    identity = seed_document(context)
+    if malformed:
+        context.provider_output = None
+    else:
+        context.failure = RuntimeError("test-secret")
+    response = post(context, identity)
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "AI_EVALUATION_GENERATION_FAILED"
+    assert count(context) == 0
+    assert context.http.get(f"/api/pdf/{identity}/evaluations").json() == []
+    assert all("commit" not in session.operations for session in context.sessions)
+    context.client.responses.parse.assert_awaited_once()
+
+
+def test_failure_after_repository_flush_rolls_back_entire_evaluation(context, monkeypatch):
+    from ai.repository import DocumentEvaluationRepository
+
+    identity = seed_document(context)
+    create = DocumentEvaluationRepository.create
+
+    def fail_after_flush(repository, *args, **kwargs):
+        create(repository, *args, **kwargs)
+        raise IntegrityError("private-sql", {}, Exception("test-secret"))
+
+    monkeypatch.setattr(DocumentEvaluationRepository, "create", fail_after_flush)
+    response = post(context, identity)
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "PDF_PERSISTENCE_FAILED"
+    assert "rollback" in context.sessions[-1].operations
+    assert count(context) == 0
+    context.client.responses.parse.assert_awaited_once()
+
+
+def test_document_deleted_during_generation_prevents_partial_evaluation(context):
+    identity = seed_document(context)
+
+    def delete():
+        with Session(context.engine) as session:
+            session.execute(sa.delete(PDFDocument).where(PDFDocument.id == identity))
+            session.commit()
+
+    context.during_generation = delete
+    response = post(context, identity)
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "PDF_PERSISTENCE_FAILED"
+    assert count(context) == 0
+    assert "rollback" in context.sessions[-1].operations
+
+
+def test_cancelled_evaluation_propagates_without_persistence(context):
+    from ai.adapters.openai import OpenAIProvider
+    from ai.service import AIService
+
+    identity = seed_document(context)
+    context.failure = asyncio.CancelledError()
+    workflow = DocumentAIWorkflow(
+        context.factory, lambda: AIService(OpenAIProvider(context.client, "test-model")),
+        model_name="test-model",
+    )
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(workflow.evaluate_document(identity, "Python developer"))
+    assert all(session.closed and "commit" not in session.operations for session in context.sessions)
+    assert count(context) == 0
+
+
+def test_evaluation_does_not_read_or_modify_historical_cv_analyses(context):
+    identity = seed_document(context)
+    historical_result = {"identity": {"name": "Alice"}, "preserve_unknown_legacy_field": [1, 2]}
+    with Session(context.engine) as session:
+        historical = DocumentAIAnalysis(
+            document_id=identity, result=historical_result, source_hash=hash_source_text("Historical text"),
+            model_name="historical-model", prompt_version="old-prompt", schema_version="old-schema",
+        )
+        session.add(historical)
+        session.flush()
+        historical_id = historical.id
+        session.commit()
+
+    statements = []
+    def record(conn, cursor, statement, parameters, execution_context, many):
+        statements.append(statement)
+
+    event.listen(context.engine, "before_cursor_execute", record)
+    try:
+        saved = post(context, identity).json()
+        assert UUID(saved["id"])
+        assert post(context, identity).json() == saved
+        assert context.http.get(f"/api/pdf/{identity}/evaluations").json() == [saved]
+        assert context.http.get(f"/api/pdf/{identity}/evaluations/{saved['id']}").json() == saved
+        assert context.http.get(f"/api/pdf/{identity}").status_code == 200
+    finally:
+        event.remove(context.engine, "before_cursor_execute", record)
+    assert statements and all("document_ai_analyses" not in statement.lower() for statement in statements)
+
+    with Session(context.engine) as session:
+        historical = session.get(DocumentAIAnalysis, historical_id)
+        assert historical is not None
+        assert historical.result == historical_result
+        assert historical.model_name == "historical-model"
+        assert historical.prompt_version == "old-prompt"
+        assert historical.schema_version == "old-schema"
+    context.client.responses.parse.assert_awaited_once()

@@ -197,5 +197,19 @@ def test_new_endpoints_and_existing_routes_registered_in_openapi():
     for operation in [base["post"], base["get"], detail]:
         assert operation["tags"] == ["AI"]
         assert {"200", "404", "422", "500", "503"} <= set(operation["responses"])
-    assert {"/api/pdf/{document_id}/analyze", "/api/pdf/{document_id}/analysis", "/api/pdf",
-            "/api/pdf/{document_id}/scrape", "/api/upload-pdf"} <= set(schema["paths"])
+    assert {"/api/pdf", "/api/pdf/{document_id}/scrape", "/api/upload-pdf"} <= set(schema["paths"])
+    assert "/api/pdf/{document_id}/analyze" not in schema["paths"]
+    assert "/api/pdf/{document_id}/analysis" not in schema["paths"]
+    assert not {"CVAnalysis", "DocumentAIAnalysisRead", "AnalyzeDocumentRequest"} & set(
+        schema["components"]["schemas"]
+    )
+
+
+@pytest.mark.parametrize("method, suffix", [("post", "analyze"), ("get", "analysis")])
+def test_retired_cv_routes_return_404_without_calling_services(context, method, suffix):
+    response = getattr(context.client, method)(f"/api/pdf/{context.saved.document_id}/{suffix}")
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "HTTP_404"
+    context.workflow.evaluate_document.assert_not_awaited()
+    context.workflow.list_evaluations.assert_not_awaited()
+    context.workflow.get_evaluation.assert_not_awaited()

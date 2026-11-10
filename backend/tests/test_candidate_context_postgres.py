@@ -25,7 +25,7 @@ def context(migrated_postgres_engine, saved_pdf, monkeypatch):
 
     state = SimpleNamespace(engine=migrated_postgres_engine, saved=saved_pdf, sessions=[])
     guards = [AsyncMock(side_effect=AssertionError("Context must not execute providers")) for _ in range(3)]
-    monkeypatch.setattr(AIService, "analyze_cv", guards[0])
+    monkeypatch.setattr(AIService, "evaluate_candidate", guards[0])
     monkeypatch.setattr(GithubScraper, "execute", guards[1])
     monkeypatch.setattr(HarvestApiLinkedInScraper, "execute", guards[2])
     registry = Mock(side_effect=AssertionError("No provider registry should be constructed"))

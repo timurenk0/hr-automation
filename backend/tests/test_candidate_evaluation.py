@@ -12,9 +12,7 @@ from pydantic import ValidationError
 from ai.adapters.openai import OpenAIProvider
 from ai.prompts import (
     CANDIDATE_EVALUATION_INSTRUCTIONS, CANDIDATE_EVALUATION_PROMPT_VERSION,
-    CV_ANALYSIS_INSTRUCTIONS, CV_ANALYSIS_PROMPT_VERSION,
 )
-from ai.output_schemas import CV_ANALYSIS_SCHEMA_VERSION, CVAnalysis, CandidateIdentity
 from ai.schemas import (
     CANDIDATE_EVALUATION_SCHEMA_VERSION, CandidateContext, CandidateEvaluation,
     CandidateScrapedProfile, EvaluationEvidence, ScrapedProfileFreshness,
@@ -217,15 +215,7 @@ def test_invalid_generated_rubric_fails_after_one_call(context, weight, duplicat
     provider.generate_structured.assert_awaited_once()
 
 
-def test_cv_analysis_contract_and_versions_remain_unchanged():
-    expected = CVAnalysis(identity=CandidateIdentity(name="Alice"))
-    provider = Mock()
-    provider.generate_structured = AsyncMock(return_value=expected)
-    assert asyncio.run(AIService(provider).analyze_cv("  Alice  ")) is expected
-    provider.generate_structured.assert_awaited_once_with(
-        instructions=CV_ANALYSIS_INSTRUCTIONS, input_text="Alice", output_schema=CVAnalysis,
-    )
-    assert CV_ANALYSIS_PROMPT_VERSION == CV_ANALYSIS_SCHEMA_VERSION == "1"
+def test_evaluation_versions_remain_unchanged():
     assert CANDIDATE_EVALUATION_PROMPT_VERSION == CANDIDATE_EVALUATION_SCHEMA_VERSION == "1"
 
 

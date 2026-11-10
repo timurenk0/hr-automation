@@ -12,8 +12,9 @@ the Docker image.
   saved outcomes without running providers again.
 - Alembic manages the PDF, scraping, AI-analysis, and evaluation tables. Startup does not create tables
   or apply migrations.
-- AI endpoints analyze saved PDF text, reuse matching persisted results, and
-  support refresh. Cached analyses remain available without OpenAI credentials.
+- AI endpoints evaluate candidates against a supplied job description, reuse
+  matching persisted evaluations, and support refresh. Saved evaluations remain
+  available without OpenAI credentials.
   See [AI workflow and persistence](ai/README.md) for metadata and transaction rules.
 - A read-only candidate-context builder combines PDF text and cached GitHub/LinkedIn
   payloads with source provenance. Job-evaluation endpoints use that context,
@@ -80,7 +81,8 @@ uvicorn main:app --reload --host 0.0.0.0 --port 8000
 For an existing database with tables created before Alembic, follow
 [migration setup and existing-database adoption](migrations/README.md) before
 running upgrades or stamping a revision. The current migrations create
-`pdf_documents`, `pdf_links`, `scrape_results`, and `document_ai_analyses`.
+`pdf_documents`, `pdf_links`, `scrape_results`, `document_evaluations`, and the
+historical `document_ai_analyses` table.
 
 To run the full stack instead, use these commands from the repository root:
 
@@ -116,8 +118,9 @@ and `http://127.0.0.1:5173`.
 | `GET` | `/api/pdf/{document_id}` | Returns a saved document, extracted text, and links |
 | `POST` | `/api/pdf/{document_id}/scrape` | Scrapes selected saved links and waits for persistence |
 | `GET` | `/api/pdf/{document_id}/scrape` | Reads saved scraping outcomes without executing providers or writing data |
-| `POST` | `/api/pdf/{document_id}/analyze` | Reuses a matching analysis or awaits generation and persistence; optional `refresh` |
-| `GET` | `/api/pdf/{document_id}/analysis` | Reads the latest saved CV analysis without generation or writes |
+| `POST` | `/api/pdf/{document_id}/evaluations` | Evaluates against a job description or reuses a matching saved evaluation; optional `refresh` |
+| `GET` | `/api/pdf/{document_id}/evaluations` | Lists saved evaluations, newest first |
+| `GET` | `/api/pdf/{document_id}/evaluations/{evaluation_id}` | Reads a specific saved evaluation belonging to the document |
 
 Uploads are limited to 10 MiB. The service parses each upload once and saves the
 document and links in one transaction. Upload and detail responses contain
@@ -177,19 +180,27 @@ services continue to own their sessions and transactions.
 Shutdown clears the shared AI state, closes the AI client, and disposes the
 database pool. Database cleanup also runs if AI initialization or client shutdown
 fails. AI workflow dependencies defer generation service construction until a
-cache miss or refresh, allowing saved analyses to be read without credentials.
+cache miss or refresh, allowing saved evaluations to be read without credentials.
 
-CV analysis is available through `AIService.analyze_cv(text)` with an injected
-provider. It rejects blank input, strips surrounding whitespace, and awaits a
-structured `CVAnalysis` result. `DocumentAIWorkflow` coordinates saved-document
-reads, exact metadata-based cache lookup, generation, and a separate write
-transaction. The generation service and provider remain independent of storage.
-POST accepts `{}` or no body by default; `{"refresh": true}` forces a new record.
-GET returns the latest saved analysis, including its UUID and provenance. Missing
-documents/analyses return 404, empty text returns 422, unavailable generation
-returns 503, and provider failures return a controlled 502. No AI request holds
-a database session open while awaiting OpenAI. The CLI remains retired; see
-[the AI guide](ai/README.md) for the contracts and dependency override points.
+`AIService.evaluate_candidate(job_description, context)` generates job-specific
+criteria, weights, assessments, evidence, and a summary in one provider invocation.
+Python validates the rubric and calculates the score and assessment coverage.
+`DocumentAIWorkflow` builds candidate context from saved PDF text and eligible
+cached GitHub/LinkedIn payloads, checks the versioned cache, and persists the scored
+result and input snapshot. The workflow closes worker-owned read sessions before
+awaiting OpenAI, then saves new results in a separate write transaction.
+
+POST requires `{"job_description": "Python developer", "refresh": false}`.
+Refresh appends history. GET reads saved results without generation or writes.
+Missing documents/evaluations return 404, invalid input returns 422, unavailable
+generation returns 503, and provider failures return a controlled 502. See
+[the AI guide](ai/README.md) for contracts and dependency override points.
+
+The CV-only `/analyze` and `/analysis` endpoints are retired and return HTTP 404.
+Their generation prompt, schemas, repository, and workflow methods have been
+removed. The historical table and migration are preserved, with a minimal ORM
+mapping for schema consistency; there are no application read/write paths for
+those old rows. The CLI remains retired.
 
 AI baseline stabilization removed the unused `PDFDocument.ai_analysis` mapping
 and premature PDF response field. The checked-in migrations never created that
@@ -199,7 +210,7 @@ creates a separate table for analysis results and provenance. Any manually added
 missing provenance or automatically copy legacy JSON into the new table.
 
 Revision `0004_document_evaluations` adds separate append-only job evaluations;
-the existing CV analysis, PDF, and scraping contracts remain unchanged. Apply it
+PDF and scraping contracts remain unchanged; CV-only analysis has been retired. Apply it
 explicitly with `.venv/bin/alembic upgrade head` from `backend/`. Evaluations are
 available through POST/GET `/api/pdf/{document_id}/evaluations` and GET
 `/api/pdf/{document_id}/evaluations/{evaluation_id}`. Saved evaluations and cache

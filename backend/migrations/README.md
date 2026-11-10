@@ -189,3 +189,12 @@ in a disposable database: it deletes evaluation history.
 PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:5432/test-db' \
   .venv/bin/python -m pytest tests/test_evaluation_migrations.py tests/test_evaluation_repository.py -q
 ```
+
+## Historical CV-analysis storage
+
+The CV-only application workflow and its endpoints are retired. Revision
+`0003_document_ai_analyses`, the `document_ai_analyses` table, and its minimal ORM
+mapping remain to preserve existing rows and an accurate migration chain.
+Application services and repositories no longer access that table. Retiring the
+feature requires no migration; do not drop it or edit historical revisions.
+Candidate evaluations continue to use `document_evaluations` from revision 0004.

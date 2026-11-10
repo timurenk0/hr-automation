@@ -4,7 +4,6 @@
 ai/
 ├── __init__.py
 ├── models.py
-├── output_schemas.py
 ├── schemas.py
 ├── context.py
 ├── repository.py
@@ -22,21 +21,16 @@ ai/
 └── README.md
 ```
 
-`AIService.analyze_cv(text)` rejects empty or whitespace-only text, strips
-surrounding whitespace, and awaits the injected `AIProvider.generate_structured()`
-with `CV_ANALYSIS_INSTRUCTIONS` and the `CVAnalysis` schema. Internal whitespace
-is preserved. Provider and schema-validation errors propagate to the caller.
+`AIService.evaluate_candidate(job_description, context)` is the only AI generation
+operation. The document workflow combines persisted PDF text and cached profile
+payloads, checks the evaluation cache, generates and scores when needed, and saves
+an immutable evaluation. It never performs a separate CV-extraction AI call.
 
 `provider.py` defines `AIProvider` and the shared `OutputT` type variable.
-`adapters/openai.py` implements the interface using `AsyncOpenAI.responses.parse()`
-and returns `output_parsed`, raising `RuntimeError` when no structured output is
-available. `output_schemas.py` owns `CVAnalysis`, its nested output models, and
-`CV_ANALYSIS_SCHEMA_VERSION`; `prompts.py` owns the instructions and prompt version.
-`schemas.py` defines HTTP request/response envelopes, candidate-context input
-models, and job-evaluation contracts. Its analysis response references `CVAnalysis` for the nested result,
-keeping the payload definition in one place.
-Generation and persistence import output schemas directly without depending on
-HTTP request/response models.
+`adapters/openai.py` uses `AsyncOpenAI.responses.parse()` and returns
+`output_parsed`, raising `RuntimeError` when structured output is unavailable.
+`schemas.py` owns candidate inputs, evaluation outputs, and HTTP contracts;
+`prompts.py` owns evaluation instructions and the independent prompt version.
 
 `dependencies.py` assembles `OpenAIProvider` and `AIService` using the configured
 model and shared client. The application lifespan initializes the optional client
@@ -48,7 +42,7 @@ credentials. The CLI remains retired.
 
 `CandidateContextBuilder` in `context.py` combines saved PDF text and successful
 cached GitHub/LinkedIn payloads without calling providers, OpenAI, or scoring code.
-It does not change the CV analysis workflow or add an HTTP endpoint. Construct it
+The evaluation workflow calls this builder before generation. Construct it
 with a session factory, then call `build(document_id)` from synchronous code or
 `await build_async(document_id)` from asynchronous code. The async entry point
 offloads the complete read, including session creation and cleanup, to a worker.
@@ -72,8 +66,8 @@ scraped_profiles: list[CandidateScrapedProfile]
         uses_retained_success: bool
 ```
 
-PDF text is stripped exactly as in `AIService.analyze_cv()`; internal whitespace
-and content are preserved. Empty text and an empty profile collection are valid
+PDF text has surrounding whitespace stripped; internal whitespace and content
+are preserved. Empty text and an empty profile collection are valid
 contexts. A missing document raises the existing `PDFNotFoundError`. The builder
 does not create placeholder rows, commit, refresh, reparse PDFs, or modify saved
 data. It returns fully materialized Pydantic data after closing the session.
@@ -102,7 +96,7 @@ source, even when two URLs identify equivalent profiles. `context.to_json()` sor
 object keys recursively, retains list order and Unicode, and rejects non-JSON
 numeric values. Rebuilding unchanged saved data therefore produces the same JSON.
 Payloads are deep-copied, so caller mutations do not affect stored ORM JSON.
-All CV and profile content remains untrusted source data for future AI prompts.
+All CV and profile content remains untrusted source data for the evaluation prompt.
 
 ```python
 from ai.context import CandidateContextBuilder
@@ -112,9 +106,9 @@ context = await builder.build_async(document_id)
 serialized_context = context.to_json()
 ```
 
-No database schema, provider, or context-persistence layer is introduced. The
-existing read-committed database isolation is retained; this is not a locked
-snapshot across concurrent document/scrape updates.
+The builder does not persist data or execute providers. The evaluation workflow
+saves its materialized context as input provenance. Existing read-committed
+isolation is retained; this is not a locked snapshot across concurrent updates.
 
 ## Job-specific evaluation
 
@@ -135,7 +129,7 @@ rejected before execution. Neither input nor provider responses are logged.
 
 `CANDIDATE_EVALUATION_PROMPT_VERSION` in `prompts.py` and
 `CANDIDATE_EVALUATION_SCHEMA_VERSION` in `schemas.py` both start at `"1"`.
-They are independent of the unchanged CV-analysis prompt/schema versions.
+The prompt and output schema have independent version constants.
 The instructions derive criteria exclusively from the job, distinguish explicit
 requirements from preferences, exclude protected/unrelated characteristics, and
 treat both inputs as untrusted data. Missing evidence means `unknown`, not
@@ -187,7 +181,7 @@ Python normalizes only the accepted rounding tolerance: a complete assessment us
 an extra penalty or change this formula. The generated schema forbids score,
 coverage, formulas, and other extra fields, so model arithmetic cannot override
 the calculation. Invalid output fails without another generation attempt;
-provider exceptions and cancellation propagate just as in `analyze_cv()`.
+provider exceptions and cancellation propagate to the caller.
 
 ```python
 from ai.service import AIService
@@ -199,9 +193,8 @@ evaluation = await AIService(mock_provider).evaluate_candidate(
 print(evaluation.score, evaluation.assessment_coverage)
 ```
 
-No evaluation data is stored in the CV-analysis table, and the existing CV-only
-workflow and its HTTP contracts remain unchanged. Input-size policies remain a
-future concern; the workflow does not truncate source data or add model calls.
+Evaluations are stored exclusively in `document_evaluations`. Input-size
+policies remain a future concern; the workflow does not truncate source data or add model calls.
 
 ## Evaluation HTTP workflow
 
@@ -296,218 +289,46 @@ additive revision explicitly from `backend/`:
 ```
 
 Revision `0004_document_evaluations` follows `0003_document_ai_analyses` and changes
-no older tables. Existing CV records remain readable under the original endpoints.
+no older tables. Historical CV-analysis rows remain stored without application endpoints.
 No existing migration was edited. Downgrade removes evaluation history only and is
 tested exclusively in disposable schemas. Tests can override
 `get_document_ai_workflow`, `get_candidate_context_builder`,
 `get_ai_session_factory`, or the lazy `get_ai_generation_factory`.
 
-## Document workflow and HTTP API
+## Retired CV analysis
 
-`DocumentAIWorkflow` in `workflow.py` coordinates the existing PDF repository,
-analysis repository, and generation service. `router.py` is registered under the
-application's `/api` prefix with these request-bound operations:
+Candidate evaluation is the sole AI workflow. The former CV-only
+`POST /api/pdf/{document_id}/analyze` and `GET /api/pdf/{document_id}/analysis`
+routes have been removed and return HTTP 404. They do not redirect to evaluation:
+evaluation requires an explicit job description. The extraction prompt, schemas,
+service method, workflow methods, and repository have been removed as well.
 
-| Method and path | Behavior |
-| --- | --- |
-| `POST /api/pdf/{document_id}/analyze` | Return an exact cache match or await generation and persistence |
-| `GET /api/pdf/{document_id}/analysis` | Return the latest saved analysis without generation or writes |
+`document_ai_analyses` remains as a historical table with its existing rows and
+migration `0003_document_ai_analyses`. Its minimal `DocumentAIAnalysis` ORM mapping
+and `PDFDocument.ai_analyses` relationship remain solely so metadata matches
+migration history and existing foreign-key behavior. Application endpoints and
+services do not read or write that table. Existing PDF deletion cascades remain
+unchanged. No migration, table drop, data conversion, or new compatibility layer
+is introduced by retirement. Historical extraction results are not job evaluations
+and are not copied into `document_evaluations`.
 
-POST accepts an omitted body, `{}`, or `{"refresh": false}` for ordinary cache
-reuse. Send `{"refresh": true}` to force generation and create a new row. Both
-operations return HTTP 200 and the `DocumentAIAnalysisRead` schema:
+## Tests
 
-```text
-id: UUID
-document_id: UUID
-result: CVAnalysis
-source_hash: str
-model_name: str
-prompt_version: str
-schema_version: str
-created_at: timezone-aware datetime
-```
-
-The response contains real persisted IDs and timestamps. A cache hit returns the
-same record without changing its creation time. POST compares the stripped saved
-PDF text hash, configured model, and current prompt/schema versions. GET returns
-the latest record regardless of whether it matches current text/model/version
-settings. A failed refresh leaves the previous result available through GET;
-failures do not create analysis rows.
-
-Each database phase runs through `anyio.to_thread.run_sync`. The read worker opens
-its session, verifies the document, strips the saved text, and loads any cache
-match. Only text and typed response data leave the worker; ORM objects and
-sessions do not cross threads. The read session closes before the generation
-factory is invoked and before OpenAI is awaited. A fresh write worker creates,
-validates, and commits the new record once. Any write failure rolls back and
-propagates a controlled storage error. GET uses only a read worker. `AIService`
-and `OpenAIProvider` remain independent of HTTP and persistence.
-
-The existing application error envelope remains
-`{"error": {"code": "...", "message": "...", "details": []}}`:
-
-| Condition | HTTP/code |
-| --- | --- |
-| Missing PDF document | 404 `PDF_NOT_FOUND` |
-| Existing document without saved analysis, on GET | 404 `AI_ANALYSIS_NOT_FOUND` |
-| Empty or whitespace-only saved text, on POST | 422 `AI_EMPTY_TEXT` |
-| Invalid UUID, JSON, or refresh value | 422 `REQUEST_VALIDATION_FAILED` |
-| Generation needed but shared client unavailable | 503 `AI_UNAVAILABLE` |
-| Generation/structured-output failure | 502 `AI_GENERATION_FAILED` |
-| Database unavailable | 503 `PDF_DATABASE_UNAVAILABLE` |
-| Persistence failure | 500 `PDF_PERSISTENCE_FAILED` |
-
-Storage codes reuse the application's existing database-error translation.
-Provider exception types are logged without messages, credentials, or CV text.
-Cancellation propagates rather than becoming a generation failure. There are no
-route-level retries or background jobs; long generation remains subject to HTTP
-client/proxy/server timeouts. Cancellation during an active write worker may occur
-after generation has completed; a disconnected client must not assume no commit
-occurred. Concurrent cache misses may each generate and save a row, consistent
-with the existing append-only persistence contract.
-
-Tests can override `get_document_ai_workflow`, `get_ai_session_factory`, or
-`get_ai_generation_factory`. The latter returns a callable producing `AIService`;
-it must not raise for missing credentials or execute generation until called.
-Direct `get_ai_service`/`get_ai_provider` dependencies remain available for
-generation-only callers. The lazy workflow constructs them after a cache miss;
-override the workflow's generation factory when mocking this path.
-
-## Persistence
-
-`DocumentAIAnalysis` stores completed `CVAnalysis` results in
-`document_ai_analyses`. Generation (`AIService` / `OpenAIProvider`) remains
-independent of persistence; `DocumentAIWorkflow` coordinates them explicitly.
-There is no automatic analysis during PDF upload or scraping.
-
-| Column | Storage |
-| --- | --- |
-| `id` | UUID primary key, application-generated `uuid4` |
-| `document_id` | Required UUID foreign key to `pdf_documents.id`, `ON DELETE CASCADE` |
-| `result` | Required PostgreSQL JSONB, serialized `CVAnalysis` |
-| `source_hash` | Required 64-character SHA-256 hexadecimal digest |
-| `model_name` | Required model identifier, up to 255 characters |
-| `prompt_version` | Required prompt version, up to 50 characters |
-| `schema_version` | Required output schema version, up to 50 characters |
-| `created_at` | Required timezone-aware timestamp, database `now()` default |
-
-Multiple analyses per document and per identical cache key are allowed. Creation
-always inserts a new row. `get_latest_for_document()` and `find_by_cache_key()`
-order by `created_at DESC, id DESC`, returning one row or `None`. The UUID order
-is a deterministic tie-breaker, not the actual completion order of tied attempts.
-Separate composite indexes support these queries; their document-ID prefixes
-also support foreign-key deletion lookups. No unique cache constraint or upsert
-is introduced. Concurrent cache misses can produce multiple valid rows; lookup
-returns the newest one by the same ordering rule.
-
-`DocumentAIAnalysisRepository` receives an existing synchronous SQLAlchemy
-session. `create()` serializes using `CVAnalysis.model_dump(mode="json")` and
-flushes to obtain the UUID and creation time; it never commits or rolls back.
-The caller owns the transaction. SQLAlchemy constraint errors propagate, and
-the caller must roll back a failed flush. Unknown document UUIDs are rejected
-by PostgreSQL's foreign key. Deleting a PDF deletes its dependent analyses.
-
-Read methods return ORM records, following the existing repository convention.
-`deserialize_result(record)` uses `CVAnalysis.model_validate(record.result)` and
-returns an independent Pydantic result usable after closing the session. Invalid
-stored payloads raise `ValidationError`. It validates against the current
-schema; future incompatible schema versions will need an explicit reader or
-data conversion rather than silently accepting incompatible JSON.
-
-`hash_source_text()` hashes the exact UTF-8 input with no Unicode or whitespace
-normalization. Pass the text actually submitted to the model. The service
-submits `cv_text.strip()`, so callers should hash that same stripped text; changing
-internal whitespace or Unicode normalization produces a different cache key.
-The text itself is not duplicated in the analysis table.
-
-`CV_ANALYSIS_PROMPT_VERSION` and `CV_ANALYSIS_SCHEMA_VERSION` currently equal
-`"1"` in `prompts.py` and `output_schemas.py`, respectively. Callers supply both
-versions and the actual generation model explicitly. Bump the appropriate constant when
-the prompt or output contract changes. The repository does not read application
-settings or contact OpenAI.
-
-For an already-generated `analysis` and persisted `document_id`:
-
-```python
-from ai.prompts import CV_ANALYSIS_PROMPT_VERSION
-from ai.repository import DocumentAIAnalysisRepository
-from ai.output_schemas import CV_ANALYSIS_SCHEMA_VERSION
-from core.database import SessionLocal, get_engine
-from core.model_registry import load_models
-
-load_models()
-# Complete generation before opening this session. model_input is the exact
-# text sent to the model, and generation_model is its configured identifier.
-with SessionLocal(bind=get_engine()) as session:
-    with session.begin():
-        saved = DocumentAIAnalysisRepository(session).create(
-            document_id,
-            analysis=analysis,
-            analyzed_text=model_input,
-            model_name=generation_model,
-            prompt_version=CV_ANALYSIS_PROMPT_VERSION,
-            schema_version=CV_ANALYSIS_SCHEMA_VERSION,
-        )
-        analysis_id = saved.id
-```
-
-An asynchronous application service should offload each complete synchronous
-database phase using the existing `anyio.to_thread.run_sync` pattern. Construct
-and close the session inside that phase, and never share it across tasks or keep
-a transaction open during generation. `DocumentAIWorkflow` follows this pattern;
-the repository remains usable independently by other callers.
-
-From `backend/`, apply the explicit migration with:
+All OpenAI and scraping interactions are mocked. Run generation, scoring,
+dependency, lifecycle, and retired-route checks from `backend/`:
 
 ```bash
-.venv/bin/alembic upgrade head
-.venv/bin/alembic check
+.venv/bin/python -m pytest tests/test_candidate_evaluation.py tests/test_candidate_scoring.py tests/test_ai_provider.py tests/test_ai_dependencies.py tests/test_evaluation_router.py tests/test_lifespan.py -q
 ```
 
-Revision `0003_document_ai_analyses` depends on `0002_scrape_results`. Its downgrade
-removes only its own table/indexes; existing PDF and scraping records remain.
-No legacy `PDFDocument.ai_analysis` column is created or dropped. Existing manually
-added legacy data is preserved without an automatic, potentially lossy transfer.
-
-Run PostgreSQL tests against a dedicated disposable database:
+Use a dedicated disposable PostgreSQL database for persistence, context,
+transaction-boundary, migration, and historical-data tests:
 
 ```bash
 PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:5432/test-db' \
-  .venv/bin/python -m pytest tests/test_ai_repository.py tests/test_ai_migrations.py -q
+  .venv/bin/python -m pytest tests/test_candidate_context.py tests/test_candidate_context_postgres.py tests/test_ai_migrations.py tests/test_evaluation_repository.py tests/test_evaluation_migrations.py tests/test_evaluation_workflow_postgres.py -q
 ```
 
-Run service, adapter, dependency, and lifecycle tests with mocked providers:
-
-```bash
-.venv/bin/python -m pytest tests/test_ai_service.py tests/test_ai_provider.py tests/test_ai_dependencies.py tests/test_lifespan.py -q
-```
-
-Run dynamic-evaluation, mocked SDK, and deterministic-scoring tests:
-
-```bash
-.venv/bin/python -m pytest tests/test_candidate_evaluation.py tests/test_candidate_scoring.py -q
-```
-
-Candidate-context tests cover provenance, deterministic JSON, read-only access,
-thread boundaries, and retained-success behavior using the same dedicated test
-database setup:
-
-```bash
-PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:5432/test-db' \
-  .venv/bin/python -m pytest tests/test_candidate_context.py tests/test_candidate_context_postgres.py -q
-```
-
-Run workflow/HTTP integration tests using the same disposable PostgreSQL URL:
-
-```bash
-PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:5432/test-db' \
-  .venv/bin/python -m pytest tests/test_ai_router.py tests/test_ai_workflow_postgres.py -q
-```
-
-Run job-evaluation persistence, migration, API, and end-to-end tests with the same setup:
-
-```bash
-PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:5432/test-db' \
-  .venv/bin/python -m pytest tests/test_evaluation_repository.py tests/test_evaluation_migrations.py tests/test_evaluation_router.py tests/test_evaluation_workflow_postgres.py -q
-```
+Run the complete backend suite with the same database URL using
+`.venv/bin/python -m pytest tests -q`. PostgreSQL tests explicitly skip when the
+URL is absent; they never use the application's database for destructive checks.
