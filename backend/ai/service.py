@@ -1,21 +1,21 @@
-from ai.providers.base import AIProvider
-from ai.schemas.cv_analysis import CVAnalysis
-from ai.tasks.cv_analysis import CVAnalysisTask
+from ai.provider import AIProvider
+from ai.prompts import CV_ANALYSIS_INSTRUCTIONS
+from ai.schemas import CVAnalysis
 
 
 class AIService:
-    """Application service for coordinating AI-powered plugins"""
+    """Generate structured CV analyses through an injected provider."""
 
     def __init__(self, provider: AIProvider) -> None:
         self._provider = provider
 
     async def analyze_cv(self, cv_text: str) -> CVAnalysis:
-        """Analyze extracted CV text"""
-        task = CVAnalysisTask(self._provider)
-        return await task.execute(cv_text)
+        """Reject blank text and analyze the surrounding-whitespace-stripped input."""
+        if not cv_text or not cv_text.strip():
+            raise ValueError("CV text cannot be empty")
 
-    async def analyze_profiles(self, profile_data: str):
-        """Analyze scraped professional profile data"""
-        # To be implemented...
-
-        raise NotImplementedError
+        return await self._provider.generate_structured(
+            instructions=CV_ANALYSIS_INSTRUCTIONS,
+            input_text=cv_text.strip(),
+            output_schema=CVAnalysis,
+        )

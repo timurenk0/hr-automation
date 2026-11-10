@@ -8,8 +8,8 @@ from openai.types.responses import Response
 from pydantic import ValidationError
 import pytest
 
-from ai.providers.openai import OpenAIProvider
-from ai.schemas.cv_analysis import CandidateIdentity, CVAnalysis
+from ai.adapters.openai import OpenAIProvider
+from ai.schemas import CandidateIdentity, CVAnalysis
 
 
 def test_provider_passes_configured_model_and_schema_and_returns_parsed_output():

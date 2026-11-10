@@ -10,9 +10,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ai.models import DocumentAIAnalysis
-from ai.prompts.cv_analysis import CV_ANALYSIS_PROMPT_VERSION
+from ai.prompts import CV_ANALYSIS_PROMPT_VERSION
 from ai.repository import DocumentAIAnalysisRepository, hash_source_text
-from ai.schemas.cv_analysis import CVAnalysis, CV_ANALYSIS_SCHEMA_VERSION
+from ai.schemas import CVAnalysis, CV_ANALYSIS_SCHEMA_VERSION
 from pdf.models import PDFDocument
 
 

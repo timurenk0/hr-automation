@@ -1,6 +1,6 @@
 from openai import AsyncOpenAI
 
-from ai.providers.base import AIProvider, OutputT
+from ai.provider import AIProvider, OutputT
 
 
 class OpenAIProvider(AIProvider):

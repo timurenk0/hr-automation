@@ -3,8 +3,8 @@ from typing import Annotated
 from fastapi import Depends, HTTPException, Request
 from openai import AsyncOpenAI
 
-from ai.providers.base import AIProvider
-from ai.providers.openai import OpenAIProvider
+from ai.adapters.openai import OpenAIProvider
+from ai.provider import AIProvider
 from ai.service import AIService
 from core.config import Settings, get_settings
 

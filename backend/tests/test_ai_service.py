@@ -1,15 +1,12 @@
 import asyncio
-from typing import TypeVar
 
 import pytest
 from pydantic import BaseModel
 
-from ai.prompts.cv_analysis import CV_ANALYSIS_INSTRUCTIONS
-from ai.providers.base import AIProvider
-from ai.schemas.cv_analysis import CandidateIdentity, CVAnalysis
-from ai.tasks.cv_analysis import CVAnalysisTask
-
-OutputT = TypeVar("OutputT", bound=BaseModel)
+from ai.prompts import CV_ANALYSIS_INSTRUCTIONS
+from ai.provider import AIProvider, OutputT
+from ai.schemas import CandidateIdentity, CVAnalysis
+from ai.service import AIService
 
 
 class FakeAIProvider(AIProvider):
@@ -40,9 +37,9 @@ def test_cv_analysis_returns_structured_output():
     )
 
     provider = FakeAIProvider(output=expected)
-    task = CVAnalysisTask(provider)
+    service = AIService(provider)
 
-    result = asyncio.run(task.execute("John Smith\nSoftware Engineer"))
+    result = asyncio.run(service.analyze_cv("John Smith\nSoftware Engineer"))
 
     assert result == expected
     assert isinstance(result, CVAnalysis)
@@ -51,9 +48,9 @@ def test_cv_analysis_returns_structured_output():
 def test_cv_analysis_passes_correct_arguments_to_provider():
     provider = FakeAIProvider(output=CVAnalysis(identity=CandidateIdentity(name="John Smith")))
 
-    task = CVAnalysisTask(provider)
+    service = AIService(provider)
 
-    asyncio.run(task.execute("   Sample CV  Text "))
+    asyncio.run(service.analyze_cv("   Sample CV  Text "))
 
     assert len(provider.calls) == 1
     assert provider.calls[0]["instructions"] == CV_ANALYSIS_INSTRUCTIONS
@@ -63,10 +60,10 @@ def test_cv_analysis_passes_correct_arguments_to_provider():
 
 def test_cv_analysis_propagates_provider_failure():
     provider = FakeAIProvider()
-    task = CVAnalysisTask(provider)
+    service = AIService(provider)
 
     with pytest.raises(RuntimeError, match="No test output configured"):
-        asyncio.run(task.execute("Sample CV text"))
+        asyncio.run(service.analyze_cv("Sample CV text"))
 
 
 @pytest.mark.parametrize("text", ["", " ", "\n\t  "])
@@ -74,6 +71,6 @@ def test_cv_analysis_rejects_empty_text_before_provider_execution(text):
     provider = FakeAIProvider()
 
     with pytest.raises(ValueError, match="CV text cannot be empty"):
-        asyncio.run(CVAnalysisTask(provider).execute(text))
+        asyncio.run(AIService(provider).analyze_cv(text))
 
     assert provider.calls == []

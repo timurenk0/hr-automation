@@ -11,7 +11,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from ai.repository import DocumentAIAnalysisRepository
-from ai.schemas.cv_analysis import CandidateIdentity, CVAnalysis
+from ai.schemas import CandidateIdentity, CVAnalysis
 from core.database import Base
 from pdf.models import PDFDocument, PDFLink
 from scraper.models import ScrapeResult

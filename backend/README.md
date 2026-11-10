@@ -170,14 +170,14 @@ services continue to own their sessions and transactions.
 
 Shutdown clears the shared AI state, closes the AI client, and disposes the
 database pool. Database cleanup also runs if AI initialization or client shutdown
-fails. AI tasks still need an HTTP endpoint before they can be used through the API.
+fails. AI analysis still needs an HTTP endpoint before it can be used through the API.
 
-CV analysis can be run explicitly from `backend/` with
-`python -m ai.main /path/to/cv.pdf`; relative paths use the current working
-directory. The CLI uses the same model and retry settings, closes its client,
-and prints structured JSON. It does not persist analysis results. Missing or
-blank OpenAI credentials fail before PDF parsing or client creation. Settings
-still require `DATABASE_URL`, although this CLI does not connect to PostgreSQL.
+CV analysis is available through `AIService.analyze_cv(text)` with an injected
+provider. It rejects blank input, strips surrounding whitespace, and awaits a
+structured `CVAnalysis` result. Generation and persistence remain separate.
+The command-line entry point has been retired. The AI feature's empty router
+is reserved for future HTTP integration; see [the AI guide](ai/README.md) for
+the package layout and existing dependency/persistence contracts.
 
 AI baseline stabilization removed the unused `PDFDocument.ai_analysis` mapping
 and premature PDF response field. The checked-in migrations never created that

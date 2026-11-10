@@ -8,7 +8,7 @@ from pydantic import SecretStr
 import pytest
 
 from ai.dependencies import get_ai_service
-from ai.schemas.cv_analysis import CandidateIdentity, CVAnalysis
+from ai.schemas import CandidateIdentity, CVAnalysis
 from ai.service import AIService
 from core import lifespan as lifecycle
 from core.config import Settings, get_settings

@@ -1,8 +1,44 @@
-# CV analysis persistence
+# AI feature package
+
+```text
+ai/
+├── __init__.py
+├── models.py
+├── schemas.py
+├── repository.py
+├── service.py
+├── dependencies.py
+├── provider.py
+├── prompts.py
+├── router.py
+├── adapters/
+│   ├── __init__.py
+│   └── openai.py
+└── README.md
+```
+
+`AIService.analyze_cv(text)` rejects empty or whitespace-only text, strips
+surrounding whitespace, and awaits the injected `AIProvider.generate_structured()`
+with `CV_ANALYSIS_INSTRUCTIONS` and the `CVAnalysis` schema. Internal whitespace
+is preserved. Provider and schema-validation errors propagate to the caller.
+
+`provider.py` defines `AIProvider` and the shared `OutputT` type variable.
+`adapters/openai.py` implements the interface using `AsyncOpenAI.responses.parse()`
+and returns `output_parsed`, raising `RuntimeError` when no structured output is
+available. `schemas.py` and `prompts.py` own the output contract and instructions.
+
+`dependencies.py` assembles `OpenAIProvider` and `AIService` using the configured
+model and shared client. The application lifespan still initializes the optional
+client only for a nonblank key and closes it on shutdown. Requesting the client
+when unavailable raises HTTP 503. `router.py` contains an empty `APIRouter` for
+future endpoints; no AI endpoint or new request/response contract is introduced.
+The CLI has been retired; callers use the service directly or dependency injection.
+
+## Persistence
 
 `DocumentAIAnalysis` stores completed `CVAnalysis` results in
-`document_ai_analyses`. Generation (`CVAnalysisTask` / `OpenAIProvider`) and the
-CLI remain independent of persistence. There is no AI HTTP endpoint or automatic
+`document_ai_analyses`. Generation (`AIService` / `OpenAIProvider`) remains
+independent of persistence. There is no AI HTTP endpoint or automatic
 analysis during PDF upload or scraping.
 
 | Column | Storage |
@@ -40,7 +76,7 @@ schema; future incompatible schema versions will need an explicit reader or
 data conversion rather than silently accepting incompatible JSON.
 
 `hash_source_text()` hashes the exact UTF-8 input with no Unicode or whitespace
-normalization. Pass the text actually submitted to the model. The current task
+normalization. Pass the text actually submitted to the model. The service
 submits `cv_text.strip()`, so callers should hash that same stripped text; changing
 internal whitespace or Unicode normalization produces a different cache key.
 The text itself is not duplicated in the analysis table.
@@ -54,9 +90,9 @@ settings or contact OpenAI.
 For an already-generated `analysis` and persisted `document_id`:
 
 ```python
-from ai.prompts.cv_analysis import CV_ANALYSIS_PROMPT_VERSION
+from ai.prompts import CV_ANALYSIS_PROMPT_VERSION
 from ai.repository import DocumentAIAnalysisRepository
-from ai.schemas.cv_analysis import CV_ANALYSIS_SCHEMA_VERSION
+from ai.schemas import CV_ANALYSIS_SCHEMA_VERSION
 from core.database import SessionLocal, get_engine
 from core.model_registry import load_models
 
@@ -99,4 +135,10 @@ Run PostgreSQL tests against a dedicated disposable database:
 ```bash
 PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:5432/test-db' \
   .venv/bin/python -m pytest tests/test_ai_repository.py tests/test_ai_migrations.py -q
+```
+
+Run service, adapter, dependency, and lifecycle tests with mocked providers:
+
+```bash
+.venv/bin/python -m pytest tests/test_ai_service.py tests/test_ai_provider.py tests/test_ai_dependencies.py tests/test_lifespan.py -q
 ```

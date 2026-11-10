@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ai.models import DocumentAIAnalysis
-from ai.schemas.cv_analysis import CVAnalysis
+from ai.schemas import CVAnalysis
 
 
 def hash_source_text(analyzed_text: str) -> str:
