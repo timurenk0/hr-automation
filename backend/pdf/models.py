@@ -1,7 +1,6 @@
 from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
-from sqlalchemy.dialects.postgresql import JSONB
 
 from sqlalchemy import DateTime, ForeignKey, String, Text, UniqueConstraint, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -29,8 +28,6 @@ class PDFDocument(Base):
     links: Mapped[list["PDFLink"]] = relationship(
         back_populates="document", cascade="all, delete-orphan", passive_deletes=True
     )
-
-    ai_analysis: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
 
 
 class PDFLink(Base):

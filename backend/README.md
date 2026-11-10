@@ -170,6 +170,20 @@ Shutdown clears the shared AI state, closes the AI client, and disposes the
 database pool. Database cleanup also runs if AI initialization or client shutdown
 fails. AI tasks still need an HTTP endpoint before they can be used through the API.
 
+CV analysis can be run explicitly from `backend/` with
+`python -m ai.main /path/to/cv.pdf`; relative paths use the current working
+directory. The CLI uses the same model and retry settings, closes its client,
+and prints structured JSON. It does not persist analysis results. Missing or
+blank OpenAI credentials fail before PDF parsing or client creation. Settings
+still require `DATABASE_URL`, although this CLI does not connect to PostgreSQL.
+
+AI baseline stabilization removed the unused `PDFDocument.ai_analysis` mapping
+and premature PDF response field. The checked-in migrations never created that
+column; no migration or database column drop is needed. Any manually added
+`ai_analysis` column and its data remain untouched. Preserve such data for an
+explicit future transfer when the dedicated `document_ai_analyses` table is
+introduced; this baseline does not copy, delete, or create analysis storage.
+
 ## Tests and type checking
 
 `core.model_registry.load_models()` explicitly imports the existing PDF and

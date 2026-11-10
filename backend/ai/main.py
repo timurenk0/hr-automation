@@ -12,23 +12,26 @@ from core.config import get_settings
 from pdf.parser import PDFParser
 
 
-# In console from backend directory run `python ai\main.py "C:\path\to\file.pdf"`
-# or `python -m ai.main "C:\path\to\file.pdf" if you're a loser like me`
-async def main():
+# Run from backend/: python -m ai.main /path/to/cv.pdf
+async def main() -> None:
     settings = get_settings()
+    api_key = (
+        settings.openai_api_key.get_secret_value()
+        if settings.openai_api_key is not None else None
+    )
 
-    if settings.openai_api_key is None:
+    if not api_key or not api_key.strip():
         raise RuntimeError("OPENAI_API_KEY is not configured")
 
     if len(sys.argv) < 2:
-        raise ValueError("Usage: python test_cv_analysis.py <path-to-cv.pdf>")
+        raise ValueError("Usage: python -m ai.main <path-to-cv.pdf>")
 
-    cv_path = Path(sys.argv[1])
+    cv_path = Path(sys.argv[1]).resolve()
 
     if not cv_path.is_file():
         raise FileNotFoundError(f"CV file not found: {cv_path}")
 
-    parsed = PDFParser(cv_path).parse()
+    parsed = PDFParser(str(cv_path)).parse()
 
     if not parsed.content.strip():
         raise ValueError("No extractable text found in pdf")
@@ -38,7 +41,7 @@ async def main():
     print("Running CV analysis...")
 
     async with AsyncOpenAI(
-        api_key=settings.openai_api_key.get_secret_value(),
+        api_key=api_key,
         max_retries=settings.ai_max_retries,
     ) as client:
         provider = OpenAIProvider(client=client, model=settings.openai_model)

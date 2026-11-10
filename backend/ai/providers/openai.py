@@ -1,19 +1,18 @@
-from typing import TypeVar
-
 from openai import AsyncOpenAI
-from pydantic import BaseModel
 
-from ai.providers.base import AIProvider
+from ai.providers.base import AIProvider, OutputT
 
 
 class OpenAIProvider(AIProvider):
-    """OpenAI implemnetation of the structured AI provider interface"""
+    """OpenAI implementation of the structured AI provider interface."""
 
     def __init__(self, client: AsyncOpenAI, model: str) -> None:
         self._client = client
         self._model = model
 
-    async def generate_structured(self, *, instructions, input_text, output_schema):
+    async def generate_structured(
+        self, *, instructions: str, input_text: str, output_schema: type[OutputT]
+    ) -> OutputT:
         response = await self._client.responses.parse(
             model=self._model,
             instructions=instructions,

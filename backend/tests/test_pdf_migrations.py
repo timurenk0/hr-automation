@@ -9,6 +9,7 @@ from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from fastapi.testclient import TestClient
 import pytest
 import sqlalchemy as sa
@@ -214,3 +215,39 @@ def test_migrated_postgres_supports_upload_listing_constraints_and_cascade(
 
         connection.execute(sa.delete(PDFDocument).where(PDFDocument.id == UUID(saved["id"])))
         assert connection.scalar(sa.select(sa.func.count()).select_from(PDFLink)) == 0
+
+
+def test_unmapped_legacy_ai_column_is_preserved_during_pdf_operations(postgres_engine, make_pdf):
+    from sqlalchemy.dialects.postgresql import JSONB
+
+    from pdf.repository import PDFRepository
+    from pdf.service import PDFService
+
+    document_id = uuid4()
+    existing_analysis = {"identity": {"name": "Alice"}, "legacy": {"keep": True}}
+    with postgres_engine.begin() as connection:
+        command.upgrade(migration_config(connection), "head")
+        # Simulate a manually added column in a disposable database. Application
+        # reads and uploads must not require, remove, or overwrite its payload.
+        Operations(MigrationContext.configure(connection)).add_column(
+            "pdf_documents", sa.Column("ai_analysis", JSONB, nullable=True),
+        )
+        documents = sa.Table("pdf_documents", sa.MetaData(), autoload_with=connection)
+        connection.execute(documents.insert().values(
+            id=document_id, filename="existing.pdf", content="Alice",
+            ai_analysis=existing_analysis,
+        ))
+
+    assert "ai_analysis" not in PDFDocument.__table__.columns
+    with Session(postgres_engine) as session:
+        service = PDFService(PDFRepository(session))
+        saved = service.get_document(document_id)
+        assert saved is not None
+        assert saved.content == "Alice"
+        service.create_document("new.pdf", make_pdf())
+        assert len(service.list_documents()) == 2
+
+    with postgres_engine.connect() as connection:
+        assert connection.scalar(sa.select(documents.c.ai_analysis).where(
+            documents.c.id == document_id,
+        )) == existing_analysis
