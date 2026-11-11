@@ -271,6 +271,23 @@ refusal, and generated-validation failures return 502
 `PDF_DATABASE_UNAVAILABLE` (503) / `PDF_PERSISTENCE_FAILED` (500) mappings.
 All errors use the existing envelope and exclude internal exception messages.
 
+For development troubleshooting, set `AI_DEBUG_DIAGNOSTICS=true` in the root
+`.env`. The default is false; keep it disabled outside development. Recreate the
+Compose backend after changing environment settings so its process receives the
+new value. Diagnostics add only controlled codes to server logs:
+
+- `evaluation_provider_failed`: provider execution failed, including unavailable
+  structured output. The existing workflow log separately reports exception type.
+- `evaluation_provider_response_invalid`: provider/SDK schema validation failed.
+- `evaluation_invalid_rubric`: returned rubric failed Python schema validation.
+- `evaluation_duplicate_criterion_id`: rubric IDs were not unique.
+- `evaluation_invalid_weight_total`: weights did not total 100 within tolerance.
+- `evaluation_evidence_mismatch`: a quote or source reference could not be grounded.
+
+These diagnostics never log exception messages, candidate/source text, generated
+payloads, link IDs, or credentials. They do not change HTTP responses, validation,
+scoring, retries, or persistence, and do not make an additional provider request.
+
 `document_evaluations` is separate from `document_ai_analyses`: each row stores
 its UUID, required document FK with `ON DELETE CASCADE`, job text/hash, context
 JSONB/hash, scored result JSONB, model/version strings, and database-default

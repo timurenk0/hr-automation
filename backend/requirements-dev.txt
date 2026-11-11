@@ -1,5 +1,6 @@
+# Development includes the same runtime pins used by the production image.
 -r requirements.txt
 
-# Test runner and static type checker.
+# Mocked-provider tests and static type checking; keep these out of runtime requirements.
 pytest==9.1.1
 pyright[nodejs]==1.1.411

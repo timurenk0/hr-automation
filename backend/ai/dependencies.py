@@ -33,8 +33,9 @@ def get_ai_provider(
 
 def get_ai_service(
     provider: Annotated[AIProvider, Depends(get_ai_provider)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> AIService:
-    return AIService(provider)
+    return AIService(provider, development_diagnostics=settings.ai_debug_diagnostics)
 
 
 def get_ai_session_factory() -> Callable[[], Session]:
@@ -53,7 +54,7 @@ def get_ai_generation_factory(
     def generation_factory() -> AIService:
         if client is None:
             raise AIUnavailableError()
-        return get_ai_service(get_ai_provider(client, settings))
+        return get_ai_service(get_ai_provider(client, settings), settings)
 
     return generation_factory
 

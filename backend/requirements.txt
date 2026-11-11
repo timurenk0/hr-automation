@@ -1,4 +1,5 @@
 # Runtime dependencies, pinned to the installed Python 3.12 environment.
+# API, validation, configuration, and async execution.
 fastapi==0.147.0
 starlette==1.9.0
 anyio==4.15.1
@@ -8,12 +9,18 @@ uvicorn[standard]==0.54.0
 python-dotenv==1.2.4
 python-multipart==0.0.32
 
+# PostgreSQL persistence and explicit Alembic migrations.
 sqlalchemy==2.1.5
 psycopg[binary]==3.3.6
 alembic==1.20.0
 
+# PDF extraction.
+pypdf==6.21.1
+
+# GitHub/Apify provider execution and error handling.
 httpx==0.28.1
 apify-client==2.4.0
 impit==0.15.1
-pypdf==6.21.1
+
+# Structured candidate evaluation. Development diagnostics use standard-library logging.
 openai==3.45.0

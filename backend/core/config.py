@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr | None = Field(default=None, repr=False)
     openai_model: str = "gpt-5.4"
     ai_max_retries: int = Field(default=3, ge=0, le=10)
+    # Development only: log controlled failure codes without input or response data.
+    ai_debug_diagnostics: bool = False
 
 
 # @lru_cache remembers a functions's return value so repeated calls with the same
