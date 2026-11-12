@@ -3,5 +3,8 @@
 
 @theme {
     --color-accent: var(--color-emerald-700);
+    --color-ghost: var(--color-gray-500);
+
+    --text-accent: var(--color-emerald-700);
     --text-ghost: var(--color-gray-500);
 }
