@@ -83,7 +83,7 @@ const ApplicantsList = () => {
                 {filters.map((f, idx) => (
                     <div
                         key={idx}
-                        className={`bg-ghost/20 hover:cursor-pointer rounded-t-md py-2 px-2 text-sm ${filters[activeFilter] === f && `bg-white px-4`}`}
+                        className={`bg-ghost/20 cursor-pointer rounded-t-md py-2 px-2 text-sm ${filters[activeFilter] === f && `bg-white px-4`}`}
                         onClick={() => setActiveFilter(idx)}
                     >{f}</div>
                 ))}

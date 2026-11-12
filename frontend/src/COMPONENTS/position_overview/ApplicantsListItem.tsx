@@ -17,7 +17,7 @@ const ApplicantsListItem = ({
     onClick: () => void
 }) => {
   return (
-    <div onClick={onClick}>
+    <div onClick={onClick} className="hover:bg-ghost/10 cursor-pointer">
         <ListItem sx={{
             display: "flex",
             justifyContent: "space-between",

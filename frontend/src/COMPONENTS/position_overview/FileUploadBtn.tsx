@@ -17,7 +17,7 @@ const FileUploadBtn = () => {
             linear-gradient(to bottom, var(--color-accent) 50%, transparent 50%)
             right / 1px 12px repeat-y
           `,
-          paddingY: "1rem",
+          paddingY: "0.5rem",
           width: "100%",
           fontSize: "1.5rem",
           ":hover": {
