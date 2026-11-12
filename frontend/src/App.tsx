@@ -1,7 +1,9 @@
+import PositionOverview from "./pages/PositionOverview"
 
 const App = () => {
   return (
-    <div className="flex flex-col gap-y-8">
+    <div className="w-full h-full">
+      <PositionOverview />
     </div>
   )
 }

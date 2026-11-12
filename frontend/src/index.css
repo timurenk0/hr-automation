@@ -1,1 +1,7 @@
 @import "tailwindcss";
+
+
+@theme {
+    --color-accent: var(--color-emerald-700);
+    --text-ghost: var(--color-gray-500);
+}
