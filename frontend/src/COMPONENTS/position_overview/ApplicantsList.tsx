@@ -4,21 +4,55 @@ import { useState } from "react";
 
 const ApplicantsList = () => {
     const [activeFilter, setActiveFilter] = useState(0);
+    const [activeApplicant, setActiveApplicant] = useState<number | null>(null);
     
     const filters = [
         "Last Seen",
         "Favorites",
         "Rejected"
     ];
+
+    const applicants = [
+        {
+            id: 1,
+            name: "Alex Morgan",
+            position: "Marketing coordinator",
+            score: 67
+        },
+        {
+            id: 2,
+            name: "Alex Morgan",
+            position: "Marketing coordinator",
+            score: 67
+        },
+        {
+            id: 3,
+            name: "Alex Morgan",
+            position: "Marketing coordinator",
+            score: 67
+        },
+        {
+            id: 4,
+            name: "Alex Morgan",
+            position: "Marketing coordinator",
+            score: 67
+        },
+        {
+            id: 5,
+            name: "Alex Morgan",
+            position: "Marketing coordinator",
+            score: 67
+        },
+    ]
     
     return (
-        <div>
+        <div className="flex flex-col h-full min-h-0">
             {/* Filters */}
-            <div className="flex gap-x-2">
+            <div className="flex gap-x-2 shrink-0">
                 {filters.map((f, idx) => (
                     <div
                         key={idx}
-                        className={`bg-ghost/20 hover:cursor-pointer rounded-t-md py-1 px-2 text-sm ${filters[activeFilter] === f && `bg-white px-4`}`}
+                        className={`bg-ghost/20 hover:cursor-pointer rounded-t-md py-2 px-2 text-sm ${filters[activeFilter] === f && `bg-white px-4`}`}
                         onClick={() => setActiveFilter(idx)}
                     >{f}</div>
                 ))}
@@ -44,27 +78,9 @@ const ApplicantsList = () => {
                         display: "none"
                     }
                 }}>
-                    <ApplicantsListItem isActive />
-                    <ApplicantsListItem />
-                    <ApplicantsListItem />
-                    <ApplicantsListItem />
-                    <ApplicantsListItem />
-                    <ApplicantsListItem />
-                    <ApplicantsListItem />
-                    <ApplicantsListItem />
-                    <ApplicantsListItem />
-                    <ApplicantsListItem />
-                    <ApplicantsListItem />
-                    <ApplicantsListItem />
-                    <ApplicantsListItem />
-                    <ApplicantsListItem />
-                    <ApplicantsListItem />
-                    <ApplicantsListItem />
-                    <ApplicantsListItem />
-                    <ApplicantsListItem />
-                    <ApplicantsListItem />
-                    <ApplicantsListItem />
-                    <ApplicantsListItem />
+                    {applicants.map((a) => (
+                        <ApplicantsListItem key={a.id} applicant={a} isActive={activeApplicant === a.id} onClick={() => setActiveApplicant(a.id)} />
+                    ))}
                 </List>
             </Paper>
         </div>
