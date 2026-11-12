@@ -43,6 +43,37 @@ const ApplicantsList = () => {
             position: "Marketing coordinator",
             score: 67
         },
+        {
+            id: 6,
+            name: "Alex Morgan",
+            position: "Marketing coordinator",
+            score: 67
+        },
+        {
+            id: 7,
+            name: "Alex Morgan",
+            position: "Marketing coordinator",
+            score: 67
+        },
+        {
+            id: 8,
+            name: "Alex Morgan",
+            position: "Marketing coordinator",
+            score: 67
+        },
+        {
+            id: 9,
+            name: "Alex Morgan",
+            position: "Marketing coordinator",
+            score: 67
+        },
+        {
+            id: 10,
+            name: "Alex Morgan",
+            position: "Marketing coordinator",
+            score: 67
+        },
+
     ]
     
     return (
