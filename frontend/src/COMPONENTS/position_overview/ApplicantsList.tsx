@@ -1,10 +1,23 @@
 import { List, Paper } from "@mui/material"
 import ApplicantsListItem from "./ApplicantsListItem"
-import { useState } from "react";
+import React, { useState } from "react";
 
 const ApplicantsList = () => {
     const [activeFilter, setActiveFilter] = useState(0);
     const [activeApplicant, setActiveApplicant] = useState<number | null>(null);
+    const [scrollState, setScrollState] = useState({
+        top: false,
+        bottom: false
+    });
+
+    const handleScroll = (e: React.UIEvent<HTMLUListElement>) => {
+        const target = e.currentTarget;
+
+        setScrollState({
+            top: target.scrollTop > 0,
+            bottom: target.scrollTop + target.clientHeight < target.scrollHeight - 1
+        })
+    }
     
     const filters = [
         "Last Seen",
@@ -77,7 +90,7 @@ const ApplicantsList = () => {
     ]
     
     return (
-        <div className="flex flex-col h-full min-h-0">
+        <section className="flex flex-col h-full min-h-0">
             {/* Filters */}
             <div className="flex gap-x-2 shrink-0">
                 {filters.map((f, idx) => (
@@ -90,31 +103,53 @@ const ApplicantsList = () => {
             </div>
             
             <Paper
-                className="rounded"
                 sx={{
                     height: "100%",
                     display: "flex",
                     flexDirection: "column",
                     minHeight: 0,
-                    overflow: "hidden"
+                    overflow: "hidden",
+                    position: "relative"
                 }}
             >
+
+                {scrollState.top && (
+                        <div
+                            className="absolute top-0 left-0 right-0 h-4 pointer-events-none z-10 shadow-[inset_0_8_8_-8]"
+                            style={{
+                                boxShadow: "inset 0 8px 10px -4px rgba(0, 0, 0, 0.35)"
+                            }}
+                        />
+                )}
+                
                 {/* Applicants list */}
-                <List sx={{
-                    flex: 1,
-                    minHeight: 0,
-                    overflowY: "auto",
-                    overflowX: "hidden",
-                    "&::-webkit-scrollbar": {
-                        display: "none"
-                    }
-                }}>
+                <List
+                    onScroll={handleScroll}
+                    sx={{
+                        flex: 1,
+                        minHeight: 0,
+                        overflowY: "auto",
+                        overflowX: "hidden",
+                        "&::-webkit-scrollbar": {
+                            display: "none"
+                        }
+                    }}
+                >
                     {applicants.map((a) => (
                         <ApplicantsListItem key={a.id} applicant={a} isActive={activeApplicant === a.id} onClick={() => setActiveApplicant(a.id)} />
                     ))}
                 </List>
+
+                {scrollState.bottom && (
+                        <div
+                            className="absolute bottom-0 left-0 right-0 h-4 pointer-events-none z-10"
+                            style={{
+                                boxShadow: "inset 0 -8px 10px -4px rgba(0, 0, 0, 0.35)"
+                            }}
+                        />
+                )}
             </Paper>
-        </div>
+        </section>
     )
 }
 

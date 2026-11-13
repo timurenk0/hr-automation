@@ -16,7 +16,8 @@
     "@mui/material": "^9.5.0",
     "@tanstack/react-query": "^5.104.3",
     "react": "^19.2.8",
-    "react-dom": "^19.2.8"
+    "react-dom": "^19.2.8",
+    "react-social-icons": "^6.27.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
