@@ -1,10 +1,15 @@
 import { Button } from "@mui/material"
 
-const FileUploadBtn = () => {
+const FileUploadBtn = ({
+  setCv
+}: {
+  setCv: (x: File) => void
+}) => {
   return (
     <div className="w-full flex justify-center align-center">
       <Button
         variant="text"
+        component="label"
         sx={{
           color: "var(--color-accent)",
           background: `
@@ -25,6 +30,15 @@ const FileUploadBtn = () => {
           }
           }}>
         Upload Files
+        <input hidden type="file" accept=".pdf" onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+          const files = e.target.files;
+          if (!files || files.length < 1) {
+            alert("No files chosen!");
+            return
+          }
+
+          setCv(files[0]);
+        }} />
       </Button>
     </div>
   )
