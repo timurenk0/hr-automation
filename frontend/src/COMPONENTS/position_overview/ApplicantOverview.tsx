@@ -41,11 +41,8 @@ const ApplicantOverview = ({
         setPageNumber(1);
     }
 
-    if (!cv || !pdfUrl) {
-        console.log("No cv uploaded...");
-        return null;
-    }
-  
+    const cvAvailable = !!cv && !!pdfUrl;
+
   return (
     <section className="flex flex-col h-full">
         <Paper
@@ -61,8 +58,8 @@ const ApplicantOverview = ({
         >
             {/* Applicant quick info */}
             <div className="flex gap-x-4">
-                <div onClick={() => setShownSection("profile")} className={`${shownSection === "profile" && "border-b-2 border-accent"} cursor-pointer px-2`}>Profile Overfiew</div>    
-                <div onClick={() => setShownSection("cv")} className={`${shownSection === "cv" && "border-b-2 border-accent"} cursor-pointer px-2`}>CV</div>
+                <button onClick={() => setShownSection("profile")} className={`${shownSection === "profile" && "border-b-2 border-accent"} cursor-pointer px-2`}>Profile Overfiew</button>    
+                <button disabled={!cvAvailable} onClick={() => setShownSection("cv")} className={`${shownSection === "cv" && "border-b-2 border-accent"} ${!cvAvailable ? "text-ghost/50 cursor-not-allowed" : "cursor-pointer"} px-2`}>CV</button>
             </div>
             {shownSection === "profile" ? (
                 <>
@@ -118,7 +115,7 @@ const ApplicantOverview = ({
                         </div>
                     </div>
                 </>
-            ) : (
+            ) : cvAvailable ? (
                 // CV Viewer
                 <div className="flex flex-col flex-1 min-h-0 gap-3">
                     {/* Toolbar */}
@@ -167,7 +164,7 @@ const ApplicantOverview = ({
                         </Document>
                     </div> 
                 </div>
-            )}
+            ) : "No CV uploaded"}
         </Paper>
     </section>
   )
