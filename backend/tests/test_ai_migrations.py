@@ -34,7 +34,6 @@ def test_analysis_revision_follows_scraping_revision():
     revision = ScriptDirectory.from_config(config_for()).get_revision(REVISION)
     assert revision is not None
     assert revision.down_revision == PREVIOUS
-    assert ScriptDirectory.from_config(config_for()).get_current_head() == "0004_document_evaluations"
 
 
 def test_analysis_upgrade_and_downgrade_preserve_pdf_and_scraping_data(postgres_engine):
@@ -42,10 +41,12 @@ def test_analysis_upgrade_and_downgrade_preserve_pdf_and_scraping_data(postgres_
         command.upgrade(config_for(connection), PREVIOUS)
     document_id, link_id = uuid4(), uuid4()
     with Session(postgres_engine) as session:
-        session.add(PDFDocument(
-            id=document_id, filename="existing.pdf", content="Alice",
-            links=[PDFLink(id=link_id, platform="github", url="https://github.com/alice")],
-        ))
+        # Insert only columns available at the historical revision.
+        session.execute(sa.insert(PDFDocument.__table__), {
+            "id": document_id, "filename": "existing.pdf", "content": "Alice",
+        })
+        session.add(PDFLink(id=link_id, document_id=document_id, platform="github",
+                            url="https://github.com/alice"))
         session.flush()
         ScrapeResultRepository(session).upsert_result(
             link_id, provider="github", status="succeeded", data={"profile": {"name": "Alice"}},
@@ -114,9 +115,13 @@ def test_analysis_upgrade_and_downgrade_preserve_pdf_and_scraping_data(postgres_
         }
         assert MigrationContext.configure(connection).get_current_revision() == PREVIOUS
     with Session(postgres_engine) as session:
-        document = session.get(PDFDocument, document_id)
+        document = session.execute(sa.select(
+            PDFDocument.content,
+        ).where(PDFDocument.id == document_id)).one_or_none()
         assert document is not None and document.content == "Alice"
-        assert [link.id for link in document.links] == [link_id]
+        assert list(session.scalars(sa.select(PDFLink.id).where(
+            PDFLink.document_id == document_id,
+        ))) == [link_id]
         result = session.get(ScrapeResult, link_id)
         assert result is not None and result.data == {"profile": {"name": "Alice"}}
     with postgres_engine.begin() as connection:

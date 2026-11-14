@@ -39,10 +39,12 @@ def test_upgrade_and_downgrade_preserve_existing_pdf_rows(postgres_engine):
         command.upgrade(config_for(connection), BASELINE)
     document_id, link_id = uuid4(), uuid4()
     with Session(postgres_engine) as session:
-        session.add(PDFDocument(
-            id=document_id, filename="existing.pdf", content="Preserved document text",
-            links=[PDFLink(id=link_id, platform="github", url="https://github.com/alice")],
-        ))
+        # Insert only columns available at the historical revision.
+        session.execute(sa.insert(PDFDocument.__table__), {
+            "id": document_id, "filename": "existing.pdf", "content": "Preserved document text",
+        })
+        session.add(PDFLink(id=link_id, document_id=document_id, platform="github",
+                            url="https://github.com/alice"))
         session.commit()
 
     with postgres_engine.begin() as connection:
@@ -94,11 +96,15 @@ def test_upgrade_and_downgrade_preserve_existing_pdf_rows(postgres_engine):
         assert MigrationContext.configure(connection).get_current_revision() == BASELINE
 
     with Session(postgres_engine) as session:
-        document = session.get(PDFDocument, document_id)
+        document = session.execute(sa.select(
+            PDFDocument.filename, PDFDocument.content,
+        ).where(PDFDocument.id == document_id)).one_or_none()
         assert document is not None
         assert document.filename == "existing.pdf"
         assert document.content == "Preserved document text"
-        assert [link.id for link in document.links] == [link_id]
+        assert list(session.scalars(sa.select(PDFLink.id).where(
+            PDFLink.document_id == document_id,
+        ))) == [link_id]
 
     with postgres_engine.begin() as connection:
         command.upgrade(config_for(connection), "head")

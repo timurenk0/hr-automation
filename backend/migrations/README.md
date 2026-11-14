@@ -30,8 +30,20 @@ The first command creates `pdf_documents`, `pdf_links`, `scrape_results`,
 candidate snapshots, input hashes, and model/prompt/schema metadata. It is needed
 because CV-analysis persistence cannot represent a job evaluation's different
 payload and cache identity. These revisions do not change existing PDF columns
-or recreate existing tables.
-It does not create the PostgreSQL database itself. From the repository root,
+or recreate existing tables. Revision `0005_pdf_full_name` adds nullable
+`pdf_documents.full_name TEXT` without a default or backfill. Existing documents
+retain their data and have `NULL` names. Apply this revision before running code
+that uses the updated PDF model:
+
+```bash
+.venv/bin/alembic upgrade head
+```
+
+Downgrading from `0005_pdf_full_name` to `0004_document_evaluations` drops only
+`full_name`, including any saved names; documents, links, scraping results, and
+evaluations remain. Exercise downgrade verification in a disposable database.
+
+Alembic does not create the PostgreSQL database itself. From the repository root,
 the equivalent migration command for the existing Compose backend is:
 
 ```bash
@@ -162,9 +174,17 @@ PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:54
   .venv/bin/python -m pytest tests/test_pdf_migrations.py -q
 ```
 
-Without `PDF_TEST_DATABASE_URL`, the four PostgreSQL tests in
-`test_pdf_migrations.py` explicitly skip;
+Without `PDF_TEST_DATABASE_URL`, PostgreSQL tests explicitly skip;
 they never fall back to the application's `DATABASE_URL`.
+
+Full-name storage tests cover nullable text, omitted and Unicode names, upgrades
+of existing documents, and downgrade/re-upgrade without losing document or link
+data:
+
+```bash
+PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:5432/test-db' \
+  .venv/bin/python -m pytest tests/test_pdf_full_name_migrations.py -q
+```
 
 Scraping model, repository, and migration tests use the same disposable-schema
 fixture and environment variable. Run them with:

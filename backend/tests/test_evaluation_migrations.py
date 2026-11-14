@@ -33,7 +33,6 @@ def test_evaluation_migration_is_the_next_revision():
     scripts = ScriptDirectory.from_config(config_for())
     revision = scripts.get_revision(REVISION)
     assert revision is not None and revision.down_revision == PREVIOUS
-    assert scripts.get_current_head() == REVISION
 
 
 def test_evaluation_upgrade_downgrade_and_older_data_preservation(postgres_engine):
@@ -41,8 +40,12 @@ def test_evaluation_upgrade_downgrade_and_older_data_preservation(postgres_engin
         command.upgrade(config_for(connection), PREVIOUS)
     document_id, link_id = uuid4(), uuid4()
     with Session(postgres_engine) as session:
-        session.add(PDFDocument(id=document_id, filename="existing.pdf", content="Python",
-                               links=[PDFLink(id=link_id, platform="github", url="https://github.com/alice")]))
+        # Insert only columns available at the historical revision.
+        session.execute(sa.insert(PDFDocument.__table__), {
+            "id": document_id, "filename": "existing.pdf", "content": "Python",
+        })
+        session.add(PDFLink(id=link_id, document_id=document_id, platform="github",
+                            url="https://github.com/alice"))
         session.flush()
         ScrapeResultRepository(session).upsert_result(
             link_id, provider="github", status="succeeded", data={"profile": {"language": "Python"}},
@@ -87,6 +90,8 @@ def test_evaluation_upgrade_downgrade_and_older_data_preservation(postgres_engin
             "prompt_version", "schema_version", "created_at", "id",
         ]
         assert all(not index["unique"] for index in indexes.values())
+        # Compare today's models only after applying all subsequent revisions.
+        command.upgrade(config_for(connection), "head")
         migration = MigrationContext.configure(connection, opts={"compare_type": True, "compare_server_default": True})
         assert compare_metadata(migration, Base.metadata) == []
         command.check(config_for(connection))
@@ -95,7 +100,7 @@ def test_evaluation_upgrade_downgrade_and_older_data_preservation(postgres_engin
         assert migration.get_current_revision() == PREVIOUS
 
     with Session(postgres_engine) as session:
-        assert session.get(PDFDocument, document_id) is not None
+        assert session.scalar(sa.select(PDFDocument.id).where(PDFDocument.id == document_id)) == document_id
         assert session.get(PDFLink, link_id) is not None
         assert session.get(ScrapeResult, link_id) is not None
         analysis = session.get(DocumentAIAnalysis, analysis_id)

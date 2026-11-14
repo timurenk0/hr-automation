@@ -10,6 +10,7 @@ from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
 import pytest
 import sqlalchemy as sa
@@ -22,7 +23,7 @@ from pdf.models import PDFDocument, PDFLink
 
 BACKEND = Path(__file__).resolve().parents[1]
 BASELINE = "0001_pdf_baseline"
-HEAD = "0004_document_evaluations"
+HEAD = "0005_pdf_full_name"
 
 
 def migration_config(connection) -> Config:
@@ -54,6 +55,7 @@ assert 'CREATE TABLE pdf_links' in sql
 assert 'CREATE TABLE scrape_results' in sql
 assert 'CREATE TABLE document_ai_analyses' in sql
 assert 'CREATE TABLE document_evaluations' in sql
+assert 'ALTER TABLE pdf_documents ADD COLUMN full_name TEXT' in sql
 assert 'JSONB' in sql
 assert 'ck_scrape_results_status' in sql
 assert 'TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL' in sql
@@ -90,7 +92,9 @@ def test_postgres_head_matches_models_and_round_trips(postgres_engine):
         }
         for table in ("pdf_documents", "pdf_links"):
             columns = inspector.get_columns(table)
-            assert all(not column["nullable"] for column in columns)
+            assert {column["name"] for column in columns if column["nullable"]} == (
+                {"full_name"} if table == "pdf_documents" else set()
+            )
             assert inspector.get_pk_constraint(table)["constrained_columns"] == ["id"]
             for column in columns:
                 if column["name"] in {"id", "document_id"}:
@@ -140,17 +144,19 @@ def test_postgres_cli_uses_application_configuration(postgres_engine, tmp_path):
 def test_existing_equivalent_postgres_schema_can_be_stamped_without_data_loss(
     postgres_engine,
 ):
-    Base.metadata.create_all(
-        postgres_engine, tables=[
-            Base.metadata.tables["pdf_documents"], Base.metadata.tables["pdf_links"],
-        ],
-    )
+    # Build the unstamped historical schema, not today's ORM schema.
+    baseline = ScriptDirectory.from_config(migration_config(None)).get_revision(BASELINE)
+    assert baseline is not None
+    with postgres_engine.begin() as connection:
+        with Operations.context(MigrationContext.configure(connection)):
+            baseline.module.upgrade()
     document_id, link_id = uuid4(), uuid4()
     with Session(postgres_engine) as session:
-        session.add(PDFDocument(
-            id=document_id, filename="existing.pdf", content="Existing text",
-            links=[PDFLink(id=link_id, platform="github", url="https://github.com/alice")],
-        ))
+        session.execute(sa.insert(PDFDocument.__table__), {
+            "id": document_id, "filename": "existing.pdf", "content": "Existing text",
+        })
+        session.add(PDFLink(id=link_id, document_id=document_id, platform="github",
+                            url="https://github.com/alice"))
         session.commit()
 
     with postgres_engine.begin() as connection:
@@ -158,7 +164,8 @@ def test_existing_equivalent_postgres_schema_can_be_stamped_without_data_loss(
             connection, opts={
                 "compare_type": True, "compare_server_default": True,
                 "include_object": lambda obj, name, type_, reflected, compare_to:
-                    type_ != "table" or name in {"pdf_documents", "pdf_links"},
+                    (type_ != "table" or name in {"pdf_documents", "pdf_links"})
+                    and not (type_ == "column" and name == "full_name"),
             },
         )
         assert compare_metadata(context, Base.metadata) == []
