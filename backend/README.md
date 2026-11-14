@@ -139,7 +139,16 @@ curl http://localhost:8000/api/pdf
 ```
 
 Scraping POST requests require an explicit selection. Send `{"link_ids": "all"}`
-to select all links and reuse cached results, or provide a nonempty UUID array:
+to select all links and reuse cached results:
+
+```json
+{
+  "link_ids": "all",
+  "refresh": false
+}
+```
+
+For selected links, provide a nonempty UUID array. This example forces refresh:
 
 ```json
 {
@@ -151,6 +160,9 @@ to select all links and reuse cached results, or provide a nonempty UUID array:
 Missing or null `link_ids`, empty arrays, other strings, mixed invalid arrays,
 and unknown fields return HTTP 422. `refresh` defaults to false and accepts only
 a JSON boolean. Duplicate UUIDs are deduplicated in their first-occurrence order.
+Use saved `links[].id` values from document detail. The interactive `/docs`
+provides all-links, selected-links, and refresh-all request examples; see the
+[rejected request examples](scraper/README.md#http-api) for invalid bodies.
 
 Selected IDs must belong to the document. Provider failures are represented in
 individual link results; a completed operation can still return HTTP 200.

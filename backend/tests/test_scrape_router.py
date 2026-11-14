@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 import logging
 from types import SimpleNamespace
 from unittest.mock import Mock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
 import pytest
@@ -11,7 +11,7 @@ from core.exception_handlers import ErrorBody
 from pdf.exceptions import PDFDatabaseUnavailableError, PDFNotFoundError, PDFPersistenceError
 from scraper.dependencies import get_provider_registry, get_scrape_document_service
 from scraper.exceptions import InvalidLinkSelectionError
-from scraper.schemas import ScrapeDocumentResponse, ScrapeLinkResult, ScrapeStatus
+from scraper.schemas import ScrapeDocumentRequest, ScrapeDocumentResponse, ScrapeLinkResult, ScrapeStatus
 from scraper.service import ScrapeDocumentService
 
 
@@ -246,6 +246,8 @@ def test_openapi_registers_both_methods_and_existing_pdf_routes(context):
     assert selection["minItems"] == 1
     assert selection["items"] == {"type": "string", "format": "uuid"}
     assert request_schema["properties"]["refresh"]["type"] == "boolean"
+    assert request_schema["properties"]["refresh"]["default"] is False
+    assert "requestBody" not in route["get"]
     for operation in route.values():
         assert operation["tags"] == ["Scraping"]
         assert operation["description"]
@@ -256,3 +258,23 @@ def test_openapi_registers_both_methods_and_existing_pdf_routes(context):
     assert {"/api/upload-pdf", "/api/pdf", "/api/pdf/{document_id}"} <= set(schema["paths"])
     operations = [operation["operationId"] for path in schema["paths"].values() for operation in path.values()]
     assert len(operations) == len(set(operations))
+
+
+@pytest.mark.parametrize("example_name", ["all_links", "selected_links", "refresh_all"])
+def test_openapi_request_examples_validate_and_execute(context, example_name):
+    schema = context.client.get("/openapi.json").json()
+    examples = schema["paths"]["/api/pdf/{document_id}/scrape"]["post"]["requestBody"]["content"]["application/json"]["examples"]
+    assert set(examples) == {"all_links", "selected_links", "refresh_all"}
+    body = examples[example_name]["value"]
+    assert examples[example_name]["summary"]
+    assert ScrapeDocumentRequest.model_validate(body).model_dump(mode="json") == body
+
+    response = context.client.post(context.url, json=body)
+
+    assert response.status_code == 200
+    assert response.json() == context.response.model_dump(mode="json")
+    selected = None if body["link_ids"] == "all" else [UUID(value) for value in body["link_ids"]]
+    context.service.scrape_document.assert_awaited_once_with(
+        context.response.document_id, link_ids=selected, refresh=body["refresh"],
+    )
+    context.service.get_document_results.assert_not_awaited()

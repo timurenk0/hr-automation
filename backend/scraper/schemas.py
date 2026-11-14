@@ -10,8 +10,13 @@ from core.exception_handlers import ErrorBody
 class ScrapeDocumentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    link_ids: Literal["all"] | Annotated[list[UUID], Field(min_length=1)]
-    refresh: bool = Field(default=False, strict=True)
+    link_ids: Literal["all"] | Annotated[list[UUID], Field(min_length=1)] = Field(
+        description="Required selection: the exact string 'all' or a nonempty array of this document's saved link UUIDs.",
+    )
+    refresh: bool = Field(
+        default=False, strict=True,
+        description="JSON boolean. True executes supported links again; false reuses saved successful payloads.",
+    )
 
     @field_validator("link_ids")
     @classmethod

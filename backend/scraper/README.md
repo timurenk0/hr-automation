@@ -290,7 +290,18 @@ the `Scraping` tag and these operations:
 
 POST requires a JSON object with `link_ids` set to the exact literal `"all"` or a
 nonempty array of UUIDs. Use `{"link_ids": "all"}` to select all document links;
-`refresh` defaults to false. To select links and force refresh:
+`refresh` defaults to false.
+
+Scrape all links, reusing cached successful payloads:
+
+```json
+{
+  "link_ids": "all",
+  "refresh": false
+}
+```
+
+Scrape selected links and force refresh:
 
 ```json
 {
@@ -299,12 +310,37 @@ nonempty array of UUIDs. Use `{"link_ids": "all"}` to select all document links;
 }
 ```
 
+Replace the illustrative UUID with a persisted `links[].id` from
+`GET /api/pdf/{document_id}`. The document UUID belongs in the URL, not in the
+request body. To refresh all supported links, send
+`{"link_ids": "all", "refresh": true}`. OpenAPI `/docs` includes selectable
+examples for all links, selected links, and refreshing all links.
+
 Pydantic rejects omitted/null selections, empty ID lists, other strings,
 non-UUID array elements, and unknown fields with HTTP 422. `refresh` accepts only
 JSON booleans, not strings or numbers. Duplicate UUIDs are deduplicated in request
 order. The previous `{}` and `{"link_ids": null}` all-links bodies are no longer
 accepted. The route maps explicit `"all"` to the service's existing internal
 all-links selection; service callers and GET behavior are unchanged.
+
+These bodies return HTTP 422 with `REQUEST_VALIDATION_FAILED`:
+
+| Invalid request body | Reason |
+| --- | --- |
+| `{}` | `link_ids` is required |
+| `{"link_ids": null}` | Null cannot select all links |
+| `{"link_ids": []}` | Selected UUID arrays must be nonempty |
+| `{"link_ids": "ALL"}` | Only the exact lowercase literal `"all"` is accepted |
+| `{"link_ids": ["all"]}` | Array elements must be UUIDs |
+| `{"link_ids": "all", "refresh": "true"}` | Refresh must be a JSON boolean |
+| `{"link_ids": "all", "refresh": 1}` | Numbers are not boolean refresh values |
+| `{"link_ids": "all", "force": true}` | Unknown fields are forbidden |
+
+Malformed UUIDs and arrays mixing valid UUIDs with invalid values also return
+422. A syntactically valid UUID that is unknown or belongs to another document
+returns 422 `INVALID_LINK_SELECTION`. Invalid requests perform no provider calls
+or writes, including when refresh is requested.
+
 The service validates document ownership and
 unknown IDs before any provider call or write. POST returns only selected links;
 GET returns all links in deterministic repository order. Both return
