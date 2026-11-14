@@ -71,7 +71,7 @@ def test_append_serialization_provenance_and_new_session(repository, saved_pdf, 
 
 
 def test_reads_scope_and_order_ties_by_uuid(repository, saved_pdf, evaluation):
-    other = PDFDocument(filename="other.pdf", content="Python")
+    other = PDFDocument(filename="other.pdf", identifier="other.pdf", content="Python")
     repository.session.add(other)
     repository.session.flush()
     timestamp = datetime(2026, 11, 11, tzinfo=timezone.utc)

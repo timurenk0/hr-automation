@@ -60,13 +60,14 @@ class PDFService:
 
         # Parse the uploaded bytes through a file-like stream before any writes.
         # Invalid PDFs fail here without creating document or link records.
-        parsed = PDFParser(BytesIO(pdf_bytes)).parse()
+        parsed = PDFParser(BytesIO(pdf_bytes), filename=filename).parse()
 
         # Normalize extracted text and turn each extracted link into a child
         # record. Keep original URLs and platform identifiers from the parser;
         # empty content and an empty link list are valid results.
         document = PDFDocument(
             filename=filename,
+            identifier=parsed.identifier,
             content=_normalize_text(parsed.content),
             links=[
                 PDFLink(platform=link.platform, url=link.url) for link in parsed.links

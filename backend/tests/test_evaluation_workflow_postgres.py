@@ -126,7 +126,7 @@ def context(migrated_postgres_engine, monkeypatch):
 
 def seed_document(context, text="  Alice\nPython  "):
     with Session(context.engine) as session:
-        document = PDFDocument(filename="cv.pdf", content=text)
+        document = PDFDocument(filename="cv.pdf", identifier="cv.pdf", content=text)
         session.add(document)
         session.flush()
         identity = document.id

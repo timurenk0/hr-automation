@@ -87,7 +87,7 @@ def context():
             self.tracker.document_id = document_id
             self.tracker.record("document")
             self.tracker.pause()
-            return PDFDocument(id=document_id, filename="cv.pdf", content="")
+            return PDFDocument(id=document_id, filename="cv.pdf", identifier="cv.pdf", content="")
 
         def get_links_by_document_id(self, document_id):
             self.tracker.record("links")

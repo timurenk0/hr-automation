@@ -30,7 +30,7 @@ def context():
         closed=Event(), block=False, failure=None,
     )
     state.document = PDFDocument(
-        id=uuid4(), filename="cv.pdf", content=" \nAlice  Müller\nPython\t ",
+        id=uuid4(), filename="cv.pdf", identifier="cv.pdf", content=" \nAlice  Müller\nPython\t ",
         links=[
             PDFLink(id=UUID(int=2), url="https://www.linkedin.com/in/alice?trk=pdf", platform="outdated"),
             PDFLink(id=UUID(int=1), url="https://GitHub.COM/Alice", platform="linkedin"),

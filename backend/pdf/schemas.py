@@ -32,6 +32,7 @@ class PDFDocumentRead(BaseModel):
 
     id: UUID
     filename: str
+    identifier: str
     content: str
     created_at: datetime
     links: list[PDFLinkRead]
@@ -44,5 +45,6 @@ class PDFDocumentSummary(BaseModel):
 
     id: UUID
     filename: str
+    identifier: str
     created_at: datetime
     links: list[PDFLinkRead]

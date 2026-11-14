@@ -23,12 +23,11 @@ def config_for(connection=None):
     return config
 
 
-def test_full_name_revision_follows_evaluations_and_is_the_only_head():
+def test_full_name_historical_revision_follows_evaluations():
     scripts = ScriptDirectory.from_config(config_for())
     revision = scripts.get_revision(REVISION)
     assert revision is not None
     assert revision.down_revision == PREVIOUS
-    assert scripts.get_heads() == [REVISION]
 
 
 def test_full_name_upgrade_downgrade_preserves_existing_documents_and_links(postgres_engine):
@@ -56,16 +55,16 @@ def test_full_name_upgrade_downgrade_preserves_existing_documents_and_links(post
         assert isinstance(columns["full_name"]["type"], sa.Text)
         assert columns["full_name"]["nullable"] is True
         assert columns["full_name"]["default"] is None
-        assert connection.scalar(sa.select(PDFDocument.full_name).where(
-            PDFDocument.id == document_id,
+        named_documents = sa.Table("pdf_documents", sa.MetaData(), autoload_with=connection)
+        assert connection.scalar(sa.select(named_documents.c.full_name).where(
+            named_documents.c.id == document_id,
         )) is None
         assert connection.execute(documents.select()).mappings().one() == original_document
         assert connection.execute(links.select()).mappings().one() == original_link
-        command.check(config)
 
         # A populated name must not prevent rollback of this revision.
-        connection.execute(sa.update(PDFDocument.__table__).where(
-            PDFDocument.id == document_id,
+        connection.execute(named_documents.update().where(
+            named_documents.c.id == document_id,
         ).values(full_name="Alice Example"))
         command.downgrade(config, PREVIOUS)
         assert MigrationContext.configure(connection).get_current_revision() == PREVIOUS
@@ -75,12 +74,13 @@ def test_full_name_upgrade_downgrade_preserves_existing_documents_and_links(post
         assert connection.execute(links.select()).mappings().one() == original_link
 
         command.upgrade(config, REVISION)
+        command.upgrade(config, "head")
         command.check(config)
 
     with Session(postgres_engine) as session:
         document = session.get(PDFDocument, document_id)
         assert document is not None
-        assert document.full_name is None
+        assert document.identifier == "existing.pdf"
         assert document.filename == original_document["filename"]
         assert document.content == original_document["content"]
         assert document.created_at == original_document["created_at"]
@@ -89,15 +89,15 @@ def test_full_name_upgrade_downgrade_preserves_existing_documents_and_links(post
 
 @pytest.mark.parametrize("values", [{}, {"full_name": None}, {"full_name": "Zoë O’Neill-Łukasz"}],
                          ids=["omitted", "explicit-null", "unicode-name"])
-def test_full_name_orm_round_trip(migrated_postgres_engine, values):
-    with Session(migrated_postgres_engine) as session:
-        document = PDFDocument(filename="cv.pdf", content="Saved text", **values)
-        session.add(document)
-        session.flush()
-        document_id = document.id
-        session.commit()
-
-    with Session(migrated_postgres_engine) as session:
-        saved = session.get(PDFDocument, document_id)
-        assert saved is not None
-        assert saved.full_name == values.get("full_name")
+def test_full_name_historical_round_trip(postgres_engine, values):
+    # Historical revisions use their own reflected columns, not today's ORM.
+    with postgres_engine.begin() as connection:
+        command.upgrade(config_for(connection), REVISION)
+        documents = sa.Table("pdf_documents", sa.MetaData(), autoload_with=connection)
+        document_id = uuid4()
+        connection.execute(documents.insert().values(
+            id=document_id, filename="cv.pdf", content="Saved text", **values,
+        ))
+        assert connection.scalar(sa.select(documents.c.full_name).where(
+            documents.c.id == document_id,
+        )) == values.get("full_name")

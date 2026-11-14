@@ -124,8 +124,15 @@ and `http://127.0.0.1:5173`.
 
 Uploads are limited to 10 MiB. The service parses each upload once and saves the
 document and links in one transaction. Upload and detail responses contain
-`id`, `filename`, `content`, `created_at`, and `links`. Each link contains `id`,
+`id`, `identifier`, `filename`, `content`, `created_at`, and `links`. Each link contains `id`,
 `platform`, and `url`.
+
+`identifier` is a required display label extracted from a prominent first-page
+heading, with the filename as fallback. `filename` retains the original upload
+name. Upload, list, and detail return the same persisted identifier; reads never
+recompute it. Identifiers need not be unique; document URLs continue to use UUIDs.
+See [heading selection and fallbacks](pdf/README.md). Apply migration
+`0006_pdf_identifier` before deploying the updated application.
 
 Listing returns the same document metadata and links without `content`, ordered
 by `created_at DESC, id DESC`. Links are loaded in batches. An empty database

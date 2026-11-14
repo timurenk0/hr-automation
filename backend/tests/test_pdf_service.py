@@ -52,6 +52,7 @@ def test_create_normalizes_and_commits_document_and_all_links(context, make_pdf)
     assert not session.in_transaction()
     assert response.content == "Python developer\n\nProjects"
     assert response.filename == "cv.pdf"
+    assert response.identifier == "cv.pdf"
     assert response.created_at is not None
     assert [(link.platform, link.url) for link in response.links] == [
         (
@@ -109,6 +110,7 @@ def test_text_normalization_and_category_is_unused(context, monkeypatch, content
 
     service, _, _ = context
     parsed = ExtractData(
+        identifier="cv.pdf",
         content=content,
         links=[ExtractedLink(url="https://example.com/Case", category="portfolio")],
     )

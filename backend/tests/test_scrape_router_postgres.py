@@ -200,7 +200,7 @@ def test_all_reuses_cached_links_batches_pending_targets_and_refreshes_all(conte
             ("linkedin", "https://linkedin.com/in/bob"),
             ("linkedin", "https://linkedin.com/in/charlie"),
         ]]
-        document = PDFDocument(filename="cached.pdf", content="Python developer", links=links)
+        document = PDFDocument(filename="cached.pdf", identifier="cached.pdf", content="Python developer", links=links)
         session.add(document)
         session.flush()
         document_id = document.id
@@ -333,7 +333,7 @@ def test_invalid_selection_leaves_saved_data_unchanged(
         from pdf.models import PDFDocument, PDFLink
 
         with Session(context.engine) as session:
-            session.add(PDFDocument(filename="other.pdf", content="", links=[
+            session.add(PDFDocument(filename="other.pdf", identifier="other.pdf", content="", links=[
                 PDFLink(id=identity, platform="github", url="https://github.com/other"),
             ]))
             session.commit()
@@ -393,7 +393,7 @@ def test_missing_and_empty_documents(context, method):
     assert missing.json()["error"]["code"] == "PDF_NOT_FOUND"
 
     with Session(context.engine) as session:
-        empty = PDFDocument(filename="empty.pdf", content="", links=[])
+        empty = PDFDocument(filename="empty.pdf", identifier="empty.pdf", content="", links=[])
         session.add(empty)
         session.flush()
         identity = empty.id

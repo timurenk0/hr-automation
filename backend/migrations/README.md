@@ -32,8 +32,14 @@ because CV-analysis persistence cannot represent a job evaluation's different
 payload and cache identity. These revisions do not change existing PDF columns
 or recreate existing tables. Revision `0005_pdf_full_name` adds nullable
 `pdf_documents.full_name TEXT` without a default or backfill. Existing documents
-retain their data and have `NULL` names. Apply this revision before running code
-that uses the updated PDF model:
+retain their data and have `NULL` names at revision 0005.
+
+Revision `0006_pdf_identifier` then renames `full_name` to required `identifier`,
+preserves nonblank stored values, and fills missing/whitespace-only values from
+filenames. Legacy rows with blank filenames receive `Document <UUID>`.
+It preserves document IDs, original filenames, text, timestamps, and links.
+Downgrade to 0005 renames the column back and makes it nullable, preserving the
+backfilled strings. Apply upgrades before running the updated PDF application:
 
 ```bash
 .venv/bin/alembic upgrade head
@@ -184,6 +190,14 @@ data:
 ```bash
 PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:5432/test-db' \
   .venv/bin/python -m pytest tests/test_pdf_full_name_migrations.py -q
+```
+
+Those tests target the historical revision 0005 using reflected columns.
+Identifier migration and backfill tests target the current head:
+
+```bash
+PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:5432/test-db' \
+  .venv/bin/python -m pytest tests/test_pdf_identifier_migrations.py -q
 ```
 
 Scraping model, repository, and migration tests use the same disposable-schema

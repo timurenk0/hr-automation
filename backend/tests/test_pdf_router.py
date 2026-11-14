@@ -30,7 +30,7 @@ def context(monkeypatch):
     from pdf.service import PDFService
 
     response = PDFDocumentRead(
-        id=uuid4(), filename="cv.pdf", content="Developer",
+        id=uuid4(), filename="cv.pdf", identifier="cv.pdf", content="Developer",
         created_at=datetime.now(timezone.utc),
         links=[PDFLinkRead(
             id=uuid4(),
@@ -137,7 +137,7 @@ def test_read_is_bounded_and_reported_size_is_ignored(
     from pdf.router import MAX_UPLOAD_BYTES, upload_pdf
 
     class TrackedStream(BytesIO):
-        def read(self, size=-1):
+        def read(self, size: int | None = -1):
             self.requested_size = size
 
             return super().read(size)
@@ -387,7 +387,7 @@ def test_upload_parses_once_and_returns_persisted_ids(persisted_context, make_pd
     parser.assert_called_once()
     parse.assert_called_once()
     payload = response.json()
-    assert set(payload) == {"id", "filename", "content", "created_at", "links"}
+    assert set(payload) == {"id", "filename", "identifier", "content", "created_at", "links"}
     assert [(link["platform"], link["url"]) for link in payload["links"]] == [
         ("github", urls[0]), ("linkedin", urls[2]),
     ]
@@ -534,8 +534,40 @@ def test_list_openapi_uses_dedicated_schema_without_content(context):
     assert response_schema["type"] == "array"
     assert response_schema["items"]["$ref"].endswith("/PDFDocumentSummary")
     assert set(schema["components"]["schemas"]["PDFDocumentSummary"]["properties"]) == {
-        "id", "filename", "created_at", "links",
+        "id", "filename", "identifier", "created_at", "links",
     }
+
+
+@pytest.mark.parametrize("heading_size, second_size, expected", [
+    (24, 12, "Zoë — Application"),
+    (12, 12, "original file.pdf"),
+    (24, 24, "original file.pdf"),
+])
+def test_identifier_upload_storage_list_detail_consistency(
+    persisted_context, make_heading_pdf, monkeypatch, heading_size, second_size, expected,
+):
+    from sqlalchemy.orm import Session
+    from pdf.models import PDFDocument
+
+    context, engine = persisted_context
+    data = make_heading_pdf([[('Zoë — Application', 30, 750, heading_size),
+                              ('Other heading', 30, 700, second_size), ('Body', 30, 500, 12)]])
+    response = context.client.post('/api/upload-pdf', files={
+        'pdf': ('original file.pdf', data, 'application/pdf'),
+    })
+    assert response.status_code == 201
+    saved = response.json()
+    assert saved['identifier'] == expected
+    assert saved['filename'] == 'original file.pdf'
+    with Session(engine) as session:
+        document = session.get(PDFDocument, UUID(saved['id']))
+        assert document is not None and document.identifier == expected
+        assert document.filename == saved['filename']
+
+    monkeypatch.setattr('pdf.service.PDFParser', Mock(side_effect=AssertionError('Reads must not reparse')))
+    summary = {key: value for key, value in saved.items() if key != 'content'}
+    assert context.client.get('/api/pdf').json() == [summary]
+    assert context.client.get(f"/api/pdf/{saved['id']}").json() == saved
 
 
 @pytest.mark.parametrize("failure_point, expected_status, expected_code", [

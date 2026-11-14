@@ -61,7 +61,7 @@ class PDFRepository:
             select(PDFDocument)
             .options(
                 load_only(
-                    PDFDocument.id, PDFDocument.filename, PDFDocument.created_at,
+                    PDFDocument.id, PDFDocument.filename, PDFDocument.identifier, PDFDocument.created_at,
                     raiseload=True,
                 ),
                 selectinload(PDFDocument.links),

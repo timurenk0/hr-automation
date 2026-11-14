@@ -23,7 +23,7 @@ from pdf.models import PDFDocument, PDFLink
 
 BACKEND = Path(__file__).resolve().parents[1]
 BASELINE = "0001_pdf_baseline"
-HEAD = "0005_pdf_full_name"
+HEAD = "0006_pdf_identifier"
 
 
 def migration_config(connection) -> Config:
@@ -56,6 +56,8 @@ assert 'CREATE TABLE scrape_results' in sql
 assert 'CREATE TABLE document_ai_analyses' in sql
 assert 'CREATE TABLE document_evaluations' in sql
 assert 'ALTER TABLE pdf_documents ADD COLUMN full_name TEXT' in sql
+assert 'RENAME full_name TO identifier' in sql
+assert 'ALTER COLUMN identifier SET NOT NULL' in sql
 assert 'JSONB' in sql
 assert 'ck_scrape_results_status' in sql
 assert 'TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL' in sql
@@ -92,9 +94,7 @@ def test_postgres_head_matches_models_and_round_trips(postgres_engine):
         }
         for table in ("pdf_documents", "pdf_links"):
             columns = inspector.get_columns(table)
-            assert {column["name"] for column in columns if column["nullable"]} == (
-                {"full_name"} if table == "pdf_documents" else set()
-            )
+            assert all(not column["nullable"] for column in columns)
             assert inspector.get_pk_constraint(table)["constrained_columns"] == ["id"]
             for column in columns:
                 if column["name"] in {"id", "document_id"}:
@@ -165,7 +165,7 @@ def test_existing_equivalent_postgres_schema_can_be_stamped_without_data_loss(
                 "compare_type": True, "compare_server_default": True,
                 "include_object": lambda obj, name, type_, reflected, compare_to:
                     (type_ != "table" or name in {"pdf_documents", "pdf_links"})
-                    and not (type_ == "column" and name == "full_name"),
+                    and not (type_ == "column" and name == "identifier"),
             },
         )
         assert compare_metadata(context, Base.metadata) == []
@@ -244,7 +244,7 @@ def test_unmapped_legacy_ai_column_is_preserved_during_pdf_operations(postgres_e
         )
         documents = sa.Table("pdf_documents", sa.MetaData(), autoload_with=connection)
         connection.execute(documents.insert().values(
-            id=document_id, filename="existing.pdf", content="Alice",
+            id=document_id, filename="existing.pdf", identifier="existing.pdf", content="Alice",
             ai_analysis=existing_analysis,
         ))
 

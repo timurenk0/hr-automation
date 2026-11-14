@@ -72,7 +72,7 @@ def test_context_combines_real_cached_results_with_provenance_and_no_writes(
             id=repo_id, document_id=context.saved.document_id,
             platform="github", url="https://github.com/alice/project",
         ))
-        other = PDFDocument(filename="other.pdf", content="Other person", links=[
+        other = PDFDocument(filename="other.pdf", identifier="other.pdf", content="Other person", links=[
             PDFLink(platform="github", url="https://github.com/alice"),
         ])
         session.add(other)
@@ -197,7 +197,7 @@ def test_missing_document_and_blank_document_without_profiles(context):
     with pytest.raises(PDFNotFoundError):
         context.builder.build(uuid4())
     with Session(context.engine) as session:
-        document = PDFDocument(filename="empty.pdf", content=" \n\t ")
+        document = PDFDocument(filename="empty.pdf", identifier="empty.pdf", content=" \n\t ")
         session.add(document)
         session.flush()
         identity = document.id

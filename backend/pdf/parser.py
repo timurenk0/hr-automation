@@ -9,6 +9,7 @@ from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
 from pdf.exceptions import PDFEncryptedError, PDFInvalidError
+from pdf.identifier import HeadingCollector, normalize_identifier
 from scraper.url_classifier import classify_url
 
 
@@ -27,10 +28,11 @@ class ExtractedLink:
     category: str | None = None
 
 
-# Return extracted text and links together so the service can normalize the
+# Return the display identifier, text, and links so the service can normalize the
 # text and save the document with all its links in one transaction.
 @dataclass(slots=True)
 class ExtractData:
+    identifier: str
     links: list[ExtractedLink]
     content: str = ""
 
@@ -76,7 +78,8 @@ def _classify_platform(hostname: str) -> str:
 
 class PDFParser:
     # Open a byte stream or file path once and keep its reader for extraction.
-    def __init__(self, file: str | BytesIO):
+    def __init__(self, file: str | BytesIO, *, filename: str | None = None):
+        self.filename = filename if filename is not None else (Path(file).name if isinstance(file, str) else "Document")
         self.reader = self.__load_pdf(file)
 
     # Turn a supported input into a PdfReader, reject encrypted documents,
@@ -205,11 +208,16 @@ class PDFParser:
             page_texts = []
             links: list[ExtractedLink] = []
             seen_urls: set[tuple] = set()
+            heading = None
 
-            for page in self.reader.pages:
+            for index, page in enumerate(self.reader.pages):
                 # Collect each page separately; scanned or blank pages may
                 # have no extractable text and contribute an empty string.
-                page_texts.append(page.extract_text() or "")
+                if index == 0:
+                    heading = HeadingCollector(page)
+                    page_texts.append(page.extract_text(visitor_text=heading.visit) or "")
+                else:
+                    page_texts.append(page.extract_text() or "")
 
                 for link, identity in self._extract_links_with_identity(page):
                     # Keep the first occurrence of each URL identity, retaining
@@ -220,7 +228,8 @@ class PDFParser:
 
             # Join text once with page separators. Text normalization and
             # database persistence remain the service's responsibility.
-            return ExtractData(links=links, content="\n\n".join(page_texts))
+            identifier = heading.choose(self.filename) if heading else normalize_identifier(self.filename) or "Document"
+            return ExtractData(identifier=identifier, links=links, content="\n\n".join(page_texts))
         except PdfReadError as error:
             # Some PDF corruption appears only when pages are extracted.
             raise PDFInvalidError() from error
