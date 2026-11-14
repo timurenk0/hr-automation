@@ -63,7 +63,8 @@ def test_create_normalizes_and_commits_document_and_all_links(context, make_pdf)
     assert len({link.id for link in response.links}) == 3
 
     with Session(session.get_bind()) as other:
-        assert other.get(PDFDocument, response.id).content == response.content
+        saved = other.get(PDFDocument, response.id)
+        assert saved is not None and saved.content == response.content
         assert {link.id for link in other.scalars(select(PDFLink))} == {
             link.id for link in response.links
         }

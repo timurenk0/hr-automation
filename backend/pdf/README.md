@@ -3,6 +3,19 @@
 `identifier` is a required display label returned by `POST /api/upload-pdf`,
 `GET /api/pdf`, and `GET /api/pdf/{document_id}`. The original upload name remains
 in `filename`. Documents are still addressed by their UUID; labels can repeat.
+The identifier is a display label, not a verified person's name or identity. A
+prominent heading can be a document title, organization, or other text.
+
+Upload and detail responses include `identifier` alongside `id`, `filename`,
+`content`, `created_at`, and `links`. List items include the same metadata and
+links, omitting `content`. For example, these fields can differ:
+
+```json
+{
+  "identifier": "Application — Research Engineer",
+  "filename": "uploaded-cv-2026.pdf"
+}
+```
 
 The parser uses `pypdf`'s `visitor_text` while extracting the first page's content.
 Each page is extracted once. The collector inspects the top 25% of the visible
@@ -42,7 +55,26 @@ GET requests serialize stored values without parsing PDFs again.
 
 ## Migration and rollout
 
-From `backend/`, apply `alembic upgrade head` before running the updated code.
+From `backend/`, apply and verify migrations before running the updated code:
+
+```bash
+.venv/bin/alembic upgrade head
+.venv/bin/alembic current
+.venv/bin/alembic check
+```
+
+For the Compose deployment, build the updated backend image and run migrations
+before starting the application against the existing database:
+
+```bash
+docker compose build backend
+docker compose run --rm --no-deps backend alembic upgrade head
+docker compose up -d backend
+```
+
+These commands assume the configured PostgreSQL service is already running.
+Startup does not apply migrations. The expected head is `0006_pdf_identifier`.
+
 Revision `0006_pdf_identifier` follows the unchanged `0005_pdf_full_name` and
 renames `full_name` to `identifier`. Nonblank stored values are preserved exactly.
 NULL or Unicode-whitespace-only values are filled from nonblank filenames,
@@ -61,6 +93,22 @@ ORM mapping. Application startup does not run migrations.
 python -m pytest tests/test_pdf_identifier.py tests/test_pdf_service.py tests/test_pdf_repository.py -q
 PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost/test-db' \
   python -m pytest tests/test_pdf_identifier_migrations.py tests/test_pdf_full_name_migrations.py tests/test_pdf_migrations.py tests/test_pdf_router.py -q
+```
+
+The PostgreSQL command requires a dedicated test database and permission to create
+temporary schemas. Without `PDF_TEST_DATABASE_URL`, those integration tests skip.
+For the complete regression and type checks, run:
+
+```bash
+PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost/test-db' \
+  .venv/bin/python -m pytest tests -q
+.venv/bin/pyright --pythonpath .venv/bin/python .
+```
+
+From the repository root, verify a fresh production image with:
+
+```bash
+docker build --no-cache --target runtime -t hr-backend:identifier ./backend
 ```
 
 Tests use positioned Unicode PDFs and cover fragment ordering, typography,

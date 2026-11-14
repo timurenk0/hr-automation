@@ -90,7 +90,8 @@ def test_link_queries_are_scoped_to_the_document(session):
     links = repository.get_links_by_document_id(first.id)
 
     assert [link.url for link in links] == ["https://github.com/first"]
-    assert repository.get_by_id(empty.id).links == []
+    empty_document = repository.get_by_id(empty.id)
+    assert empty_document is not None and empty_document.links == []
     assert repository.get_links_by_document_id(empty.id) == []
     assert repository.get_by_id(uuid4()) is None
     assert repository.get_links_by_document_id(uuid4()) == []

@@ -152,7 +152,8 @@ def test_existing_equivalent_postgres_schema_can_be_stamped_without_data_loss(
             baseline.module.upgrade()
     document_id, link_id = uuid4(), uuid4()
     with Session(postgres_engine) as session:
-        session.execute(sa.insert(PDFDocument.__table__), {
+        documents = sa.Table("pdf_documents", sa.MetaData(), autoload_with=session.connection())
+        session.execute(documents.insert(), {
             "id": document_id, "filename": "existing.pdf", "content": "Existing text",
         })
         session.add(PDFLink(id=link_id, document_id=document_id, platform="github",

@@ -37,4 +37,5 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     """Load and validate settings once, when first requested."""
-    return Settings()
+    # BaseSettings resolves required fields from the environment and .env file.
+    return Settings()  # pyright: ignore[reportCallIssue]

@@ -128,7 +128,8 @@ document and links in one transaction. Upload and detail responses contain
 `platform`, and `url`.
 
 `identifier` is a required display label extracted from a prominent first-page
-heading, with the filename as fallback. `filename` retains the original upload
+heading, with the filename as fallback. It is not a verified person's name or
+identity. `filename` retains the original upload
 name. Upload, list, and detail return the same persisted identifier; reads never
 recompute it. Identifiers need not be unique; document URLs continue to use UUIDs.
 See [heading selection and fallbacks](pdf/README.md). Apply migration

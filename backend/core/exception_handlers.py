@@ -1,13 +1,14 @@
 from dataclasses import dataclass
 from http import HTTPStatus
 import logging
-from typing import ClassVar, Mapping
+from typing import ClassVar, Mapping, cast
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError, ResponseValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 from starlette.exceptions import HTTPException
+from starlette.types import HTTPExceptionHandler
 
 
 logger = logging.getLogger(__name__)
@@ -139,9 +140,11 @@ async def internal_error_handler(request: Request, error: Exception) -> JSONResp
 
 
 def register_exception_handlers(app: FastAPI) -> None:
-    app.add_exception_handler(ApplicationError, application_error_handler)
-    app.add_exception_handler(RequestValidationError, request_validation_handler)
-    app.add_exception_handler(HTTPException, http_error_handler)
+    # Starlette dispatches by the registered exception class; its callback type
+    # cannot express that each handler receives only that exception subtype.
+    app.add_exception_handler(ApplicationError, cast(HTTPExceptionHandler, application_error_handler))
+    app.add_exception_handler(RequestValidationError, cast(HTTPExceptionHandler, request_validation_handler))
+    app.add_exception_handler(HTTPException, cast(HTTPExceptionHandler, http_error_handler))
     app.add_exception_handler(ValidationError, internal_error_handler)
     app.add_exception_handler(ResponseValidationError, internal_error_handler)
     app.add_exception_handler(Exception, internal_error_handler)

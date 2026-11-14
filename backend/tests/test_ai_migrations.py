@@ -42,7 +42,8 @@ def test_analysis_upgrade_and_downgrade_preserve_pdf_and_scraping_data(postgres_
     document_id, link_id = uuid4(), uuid4()
     with Session(postgres_engine) as session:
         # Insert only columns available at the historical revision.
-        session.execute(sa.insert(PDFDocument.__table__), {
+        documents = sa.Table("pdf_documents", sa.MetaData(), autoload_with=session.connection())
+        session.execute(documents.insert(), {
             "id": document_id, "filename": "existing.pdf", "content": "Alice",
         })
         session.add(PDFLink(id=link_id, document_id=document_id, platform="github",

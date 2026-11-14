@@ -7,8 +7,9 @@ revision file. Install `requirements.txt` for migration commands, or
 `requirements-dev.txt` when running the verification tests below. The development
 file includes the runtime requirements. No migration runs during application startup.
 
-The baseline revision is `0001_pdf_baseline`. It uses the existing `Base.metadata`
-and PDF models, without importing the application, parser, or scraping providers.
+The baseline revision is `0001_pdf_baseline`. Its explicit table definitions
+describe the historical PDF schema without importing the application, parser, or
+scraping providers. Alembic loads current model metadata separately for comparisons.
 Future model changes require reviewed revisions; `create_all()` is only used by
 isolated tests, not as an application migration mechanism.
 
@@ -183,9 +184,9 @@ PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:54
 Without `PDF_TEST_DATABASE_URL`, PostgreSQL tests explicitly skip;
 they never fall back to the application's `DATABASE_URL`.
 
-Full-name storage tests cover nullable text, omitted and Unicode names, upgrades
-of existing documents, and downgrade/re-upgrade without losing document or link
-data:
+Historical revision 0005 tests cover its nullable column, omitted and Unicode
+values, upgrades of existing documents, and downgrade/re-upgrade without losing
+document or link data. These tests do not represent the current API contract:
 
 ```bash
 PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:5432/test-db' \

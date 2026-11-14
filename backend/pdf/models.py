@@ -41,7 +41,7 @@ class PDFDocument(Base):
 class PDFLink(Base):
     """Extracted URL that a future scraper job can reference by ID.
 
-    The parser currently identifies reddit, linkedin, and github. Missing links
+    The parser identifies GitHub and LinkedIn hosts and retains other web links. Missing links
     produce no rows. Scraping status and results belong to the scraper feature.
     """
 

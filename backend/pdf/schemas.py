@@ -1,7 +1,13 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+
+_IDENTIFIER_DESCRIPTION = (
+    "Persisted document display label, using a prominent PDF heading or filename "
+    "fallback. This is not a verified person's name."
+)
 
 # these are the schemas for response
 
@@ -32,7 +38,7 @@ class PDFDocumentRead(BaseModel):
 
     id: UUID
     filename: str
-    identifier: str
+    identifier: str = Field(description=_IDENTIFIER_DESCRIPTION)
     content: str
     created_at: datetime
     links: list[PDFLinkRead]
@@ -45,6 +51,6 @@ class PDFDocumentSummary(BaseModel):
 
     id: UUID
     filename: str
-    identifier: str
+    identifier: str = Field(description=_IDENTIFIER_DESCRIPTION)
     created_at: datetime
     links: list[PDFLinkRead]
