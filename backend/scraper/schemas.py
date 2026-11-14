@@ -1,24 +1,23 @@
 from enum import StrEnum
-from typing import Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from core.exception_handlers import ErrorBody
 
 
 class ScrapeDocumentRequest(BaseModel):
-    link_ids: list[UUID] | None = None
-    refresh: bool = False
+    model_config = ConfigDict(extra="forbid")
+
+    link_ids: Literal["all"] | Annotated[list[UUID], Field(min_length=1)]
+    refresh: bool = Field(default=False, strict=True)
 
     @field_validator("link_ids")
     @classmethod
-    def validate_link_ids(cls, value: list[UUID] | None) -> list[UUID] | None:
-        if value is None:
-            return None
-        if not value:
-            raise ValueError("link_ids must not be empty.")
-
+    def validate_link_ids(cls, value: Literal["all"] | list[UUID]) -> Literal["all"] | list[UUID]:
+        if value == "all":
+            return value
         return list(dict.fromkeys(value))
 
 

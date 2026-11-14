@@ -112,7 +112,7 @@ def test_upload_scrape_saved_get_fresh_service_cache_and_refresh_end_to_end(cont
     url = f"/api/pdf/{document_id}/scrape"
     before = len(context.sessions)
 
-    response = context.client.post(url, json={"link_ids": None})
+    response = context.client.post(url, json={"link_ids": "all"})
 
     assert response.status_code == 200
     first = response.json()
@@ -251,7 +251,7 @@ def test_missing_and_empty_documents(context, method):
     from pdf.models import PDFDocument
 
     missing_url = f"/api/pdf/{uuid4()}/scrape"
-    missing = context.client.post(missing_url, json={}) if method == "post" else context.client.get(missing_url)
+    missing = context.client.post(missing_url, json={"link_ids": "all"}) if method == "post" else context.client.get(missing_url)
     assert missing.status_code == 404
     assert missing.json()["error"]["code"] == "PDF_NOT_FOUND"
 
@@ -262,7 +262,7 @@ def test_missing_and_empty_documents(context, method):
         identity = empty.id
         session.commit()
     url = f"/api/pdf/{identity}/scrape"
-    response = context.client.post(url, json={}) if method == "post" else context.client.get(url)
+    response = context.client.post(url, json={"link_ids": "all"}) if method == "post" else context.client.get(url)
 
     assert response.status_code == 200
     assert response.json() == {"document_id": str(identity), "results": []}
@@ -293,7 +293,7 @@ def test_database_failure_returns_controlled_error_and_rolls_back(context, saved
 
         monkeypatch.setattr(Session, "commit", fail_commit)
     try:
-        response = context.client.post(f"/api/pdf/{saved_pdf.document_id}/scrape", json={})
+        response = context.client.post(f"/api/pdf/{saved_pdf.document_id}/scrape", json={"link_ids": "all"})
     finally:
         if point == "upsert":
             event.remove(context.engine, "before_cursor_execute", fail_second_write)
@@ -318,7 +318,7 @@ def test_missing_apify_token_does_not_prevent_github_or_pdf_operations(context, 
     sdk = Mock(side_effect=AssertionError("Missing credentials must not create SDK client"))
     monkeypatch.setattr(apify_actor_runner, "ApifyClientAsync", sdk)
 
-    response = context.client.post(f"/api/pdf/{saved_pdf.document_id}/scrape", json={})
+    response = context.client.post(f"/api/pdf/{saved_pdf.document_id}/scrape", json={"link_ids": "all"})
 
     assert response.status_code == 200
     results = {row["link_id"]: row for row in response.json()["results"]}

@@ -288,8 +288,9 @@ the `Scraping` tag and these operations:
 | `POST /api/pdf/{document_id}/scrape` | `scrape_pdf_document` | Await scraping and persistence for selected links |
 | `GET /api/pdf/{document_id}/scrape` | `get_pdf_scrape_results` | Read every link's saved result without executing providers or writing rows |
 
-POST requires a JSON object. Use `{}` or `{"link_ids": null}` to select all
-document links; `refresh` defaults to false. To select links and force refresh:
+POST requires a JSON object with `link_ids` set to the exact literal `"all"` or a
+nonempty array of UUIDs. Use `{"link_ids": "all"}` to select all document links;
+`refresh` defaults to false. To select links and force refresh:
 
 ```json
 {
@@ -298,8 +299,13 @@ document links; `refresh` defaults to false. To select links and force refresh:
 }
 ```
 
-Pydantic validates UUIDs and rejects empty ID lists. Duplicate IDs are
-deduplicated in request order. The service validates document ownership and
+Pydantic rejects omitted/null selections, empty ID lists, other strings,
+non-UUID array elements, and unknown fields with HTTP 422. `refresh` accepts only
+JSON booleans, not strings or numbers. Duplicate UUIDs are deduplicated in request
+order. The previous `{}` and `{"link_ids": null}` all-links bodies are no longer
+accepted. The route maps explicit `"all"` to the service's existing internal
+all-links selection; service callers and GET behavior are unchanged.
+The service validates document ownership and
 unknown IDs before any provider call or write. POST returns only selected links;
 GET returns all links in deterministic repository order. Both return
 `ScrapeDocumentResponse`, including arbitrary nested provider payloads:

@@ -138,8 +138,8 @@ curl -F 'pdf=@/path/to/cv.pdf' http://localhost:8000/api/upload-pdf
 curl http://localhost:8000/api/pdf
 ```
 
-Scraping POST requests require a JSON object. Send `{}` to select all links and
-reuse cached results, or specify `link_ids` and `refresh`:
+Scraping POST requests require an explicit selection. Send `{"link_ids": "all"}`
+to select all links and reuse cached results, or provide a nonempty UUID array:
 
 ```json
 {
@@ -147,6 +147,10 @@ reuse cached results, or specify `link_ids` and `refresh`:
   "refresh": true
 }
 ```
+
+Missing or null `link_ids`, empty arrays, other strings, mixed invalid arrays,
+and unknown fields return HTTP 422. `refresh` defaults to false and accepts only
+a JSON boolean. Duplicate UUIDs are deduplicated in their first-occurrence order.
 
 Selected IDs must belong to the document. Provider failures are represented in
 individual link results; a completed operation can still return HTTP 200.

@@ -19,7 +19,8 @@ router = APIRouter(tags=["Scraping"])
     response_model=ScrapeDocumentResponse,
     operation_id="scrape_pdf_document",
     description=(
-        "Scrape selected saved links, reusing cached data unless refresh is requested. "
+        "Require link_ids as the literal 'all' or a nonempty array of saved link UUIDs. "
+        "Reuse cached data unless refresh is requested. "
         "Wait for results to be persisted; individual provider failures return HTTP 200."
     ),
     responses=error_responses(
@@ -33,7 +34,8 @@ async def scrape_document(
     service: Annotated[ScrapeDocumentService, Depends(get_scrape_document_service)],
 ) -> ScrapeDocumentResponse:
     return await service.scrape_document(
-        document_id, link_ids=request.link_ids, refresh=request.refresh,
+        document_id, link_ids=None if request.link_ids == "all" else request.link_ids,
+        refresh=request.refresh,
     )
 
 

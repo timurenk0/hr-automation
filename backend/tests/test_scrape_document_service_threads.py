@@ -204,7 +204,7 @@ def test_concurrent_requests_use_independent_sessions_during_overlapping_databas
             transport=httpx.ASGITransport(app=app), base_url="http://test",
         ) as client:
             return await asyncio.wait_for(asyncio.gather(*(
-                client.post(f"/api/pdf/{document_id}/scrape", json={})
+                client.post(f"/api/pdf/{document_id}/scrape", json={"link_ids": "all"})
                 for document_id in (context.document_id, other_id)
             )), timeout=10)
 
