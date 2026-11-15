@@ -94,6 +94,19 @@ class HeadingCollector:
         if len(lines) != 1:
             self.unreliable = True
             return
+        # PDFs may draw identical text twice for a bold or shadow effect. Keep
+        # the first drawing only when text, origin, and size nearly coincide.
+        # Cap tolerance at one point and 5% of font size so adjacent repeated
+        # glyphs and words are preserved, including at very small font sizes.
+        for fragment in self.fragments:
+            tolerance = min(1.0, min(fragment.size, size) * 0.05)
+            if (
+                fragment.text == lines[0]
+                and abs(fragment.x - x) <= tolerance
+                and abs(fragment.y - y) <= tolerance
+                and abs(fragment.size - size) <= tolerance
+            ):
+                return
         self.fragments.append(_Fragment(lines[0], x, y, size))
 
     def choose(self, filename: str) -> str:

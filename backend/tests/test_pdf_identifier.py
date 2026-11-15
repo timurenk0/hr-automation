@@ -26,6 +26,52 @@ def test_fragments_join_glyphs_and_words_in_visual_order(make_heading_pdf):
     assert parse(data).identifier == "Alice Example"
 
 
+@pytest.mark.parametrize("dx,dy,size", [(0, 0, 24), (0.2, 0.1, 24), (-0.4, -0.3, 24), (0.4, 0.3, 24.2)])
+def test_overlapping_duplicate_heading_is_used_once_without_changing_content(make_heading_pdf, dx, dy, size):
+    data = make_heading_pdf([[
+        ('Amin Yadigarli', 30, 750, 24),
+        ('Amin Yadigarli', 30 + dx, 750 + dy, size),
+        ('Amin Yadigarli', 30, 750, 24),
+        ('Developer', 30, 500, 12),
+    ]])
+    parsed = parse(data)
+    assert parsed.identifier == 'Amin Yadigarli'
+    assert parsed.content == PdfReader(BytesIO(data)).pages[0].extract_text()
+    assert parsed.content.count('Amin Yadigarli') == 3
+
+
+def test_repeated_words_at_distinct_positions_are_preserved(make_heading_pdf):
+    data = make_heading_pdf([[
+        ('Very', 30, 750, 24), ('Very', 90, 750, 24), ('qualified', 150, 750, 24),
+        ('Body', 30, 500, 12),
+    ]])
+    assert parse(data).identifier == 'Very Very qualified'
+
+
+@pytest.mark.parametrize('size', [24, 0.2])
+def test_adjacent_repeated_glyphs_are_preserved(make_heading_pdf, size):
+    data = make_heading_pdf([[
+        ('A', 30, 750, size), ('n', 30 + size * 0.5, 750, size),
+        ('n', 30 + size, 750, size), ('a', 30 + size * 1.5, 750, size),
+        ('Body', 30, 500, size * 0.5),
+    ]])
+    assert parse(data).identifier == 'Anna'
+
+
+@pytest.mark.parametrize("second_x,second_size", [(42, 24), (30, 36)])
+def test_partial_overlap_or_different_font_size_is_not_a_duplicate(make_heading_pdf, second_x, second_size):
+    data = make_heading_pdf([[
+        ('Go', 30, 750, 24), ('Go', second_x, 750, second_size), ('Body', 30, 500, 12),
+    ]])
+    assert parse(data).identifier == 'GoGo'
+
+
+def test_repeated_text_inside_one_fragment_is_not_rewritten(make_heading_pdf):
+    heading = 'Amin YadigarliAmin Yadigarli'
+    data = make_heading_pdf([[(heading, 30, 750, 24), ('Body', 30, 500, 12)]])
+    assert parse(data).identifier == heading
+
+
 def test_unicode_whitespace_and_punctuation_are_preserved(make_heading_pdf):
     data = make_heading_pdf([[('  Zoe\u0308\u00a0 O’Neill–Łukasz!  ', 30, 750, 24),
                               ('Body text', 30, 500, 12)]])

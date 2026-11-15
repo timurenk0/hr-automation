@@ -25,6 +25,11 @@ Text and link extraction retain their existing behavior.
 
 Starting selection rules:
 
+- Keep only the first of identical text fragments drawn at nearly the same
+  origin and font size, before reconstructing heading lines. Position and size
+  differences must each be within the smaller of one point or 5% of the smaller
+  font size. This handles overlapping bold/shadow copies without removing
+  repeated words at distinct positions or changing the extracted document text.
 - Group fragments with baselines within 2 points or 15% of the smaller font size.
   Sort each line's fragments left to right. Preserve supplied spaces and estimate
   missing spaces using half-em glyph widths. Large horizontal gaps (over three
@@ -52,6 +57,8 @@ validate the original filename.
 The service saves the selected label with content and links in the existing
 transaction. List queries explicitly load `identifier` without loading content;
 GET requests serialize stored values without parsing PDFs again.
+The duplicate-fragment correction applies to newly parsed uploads. Existing
+persisted identifiers are not rewritten automatically.
 
 ## Migration and rollout
 
