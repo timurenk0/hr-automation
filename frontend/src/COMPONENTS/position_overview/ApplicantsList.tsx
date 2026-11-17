@@ -1,14 +1,22 @@
 import { List, Paper } from "@mui/material"
 import ApplicantsListItem from "./ApplicantsListItem"
 import React, { useState } from "react";
+import { useGetPdfs } from "@/hooks/usePdf";
 
-const ApplicantsList = () => {
+const ApplicantsList = ({
+    applicantId,
+    setApplicantId
+}: {
+    applicantId: string | null,
+    setApplicantId: (x: string) => void
+}) => {
     const [activeFilter, setActiveFilter] = useState(0);
-    const [activeApplicant, setActiveApplicant] = useState<number | null>(null);
     const [scrollState, setScrollState] = useState({
         top: false,
         bottom: false
     });
+
+    const { data: applicants, isLoading } = useGetPdfs();
 
     const handleScroll = (e: React.UIEvent<HTMLUListElement>) => {
         const target = e.currentTarget;
@@ -25,69 +33,80 @@ const ApplicantsList = () => {
         "Rejected"
     ];
 
-    const applicants = [
-        {
-            id: 1,
-            name: "Alex Morgan",
-            position: "Marketing coordinator",
-            score: 67
-        },
-        {
-            id: 2,
-            name: "Alex Morgan",
-            position: "Marketing coordinator",
-            score: 67
-        },
-        {
-            id: 3,
-            name: "Alex Morgan",
-            position: "Marketing coordinator",
-            score: 67
-        },
-        {
-            id: 4,
-            name: "Alex Morgan",
-            position: "Marketing coordinator",
-            score: 67
-        },
-        {
-            id: 5,
-            name: "Alex Morgan",
-            position: "Marketing coordinator",
-            score: 67
-        },
-        {
-            id: 6,
-            name: "Alex Morgan",
-            position: "Marketing coordinator",
-            score: 67
-        },
-        {
-            id: 7,
-            name: "Alex Morgan",
-            position: "Marketing coordinator",
-            score: 67
-        },
-        {
-            id: 8,
-            name: "Alex Morgan",
-            position: "Marketing coordinator",
-            score: 67
-        },
-        {
-            id: 9,
-            name: "Alex Morgan",
-            position: "Marketing coordinator",
-            score: 67
-        },
-        {
-            id: 10,
-            name: "Alex Morgan",
-            position: "Marketing coordinator",
-            score: 67
-        },
+    // const applicants = [
+    //     {
+    //         id: 1,
+    //         name: "Alex Morgan",
+    //         position: "Marketing coordinator",
+    //         score: 67
+    //     },
+    //     {
+    //         id: 2,
+    //         name: "Alex Morgan",
+    //         position: "Marketing coordinator",
+    //         score: 67
+    //     },
+    //     {
+    //         id: 3,
+    //         name: "Alex Morgan",
+    //         position: "Marketing coordinator",
+    //         score: 67
+    //     },
+    //     {
+    //         id: 4,
+    //         name: "Alex Morgan",
+    //         position: "Marketing coordinator",
+    //         score: 67
+    //     },
+    //     {
+    //         id: 5,
+    //         name: "Alex Morgan",
+    //         position: "Marketing coordinator",
+    //         score: 67
+    //     },
+    //     {
+    //         id: 6,
+    //         name: "Alex Morgan",
+    //         position: "Marketing coordinator",
+    //         score: 67
+    //     },
+    //     {
+    //         id: 7,
+    //         name: "Alex Morgan",
+    //         position: "Marketing coordinator",
+    //         score: 67
+    //     },
+    //     {
+    //         id: 8,
+    //         name: "Alex Morgan",
+    //         position: "Marketing coordinator",
+    //         score: 67
+    //     },
+    //     {
+    //         id: 9,
+    //         name: "Alex Morgan",
+    //         position: "Marketing coordinator",
+    //         score: 67
+    //     },
+    //     {
+    //         id: 10,
+    //         name: "Alex Morgan",
+    //         position: "Marketing coordinator",
+    //         score: 67
+    //     },
+    // ]
+    
+    if (!applicants || isLoading) {
+        return (
+            <h1>Loading...</h1>
+        )
+    }
 
-    ]
+    if (applicants.length < 1) {
+        return (
+            <h1>Applicant list is empty for now...</h1>
+        )
+    }
     
     return (
         <section className="flex flex-col h-full min-h-0">
@@ -136,7 +155,7 @@ const ApplicantsList = () => {
                     }}
                 >
                     {applicants.map((a) => (
-                        <ApplicantsListItem key={a.id} applicant={a} isActive={activeApplicant === a.id} onClick={() => setActiveApplicant(a.id)} />
+                        <ApplicantsListItem key={a.id} applicant={a} isActive={applicantId === a.id} onClick={() => setApplicantId(a.id)} />
                     ))}
                 </List>
 

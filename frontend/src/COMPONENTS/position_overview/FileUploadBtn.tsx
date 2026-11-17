@@ -1,10 +1,23 @@
 import { Button } from "@mui/material"
+import { useUploadPdf } from "@/hooks/usePdf"
 
 const FileUploadBtn = ({
-  setCv
+  setApplicantId
 }: {
-  setCv: (x: File) => void
+  setApplicantId: (x: string | null) => void
 }) => {
+
+  const uploadFile = useUploadPdf();
+
+  const handleUpload = (file: File | null) => {
+    if (!file) return;
+
+    console.log("Uploaded file:", file)
+    
+    uploadFile.mutate(file);
+  }
+
+  
   return (
     <div className="w-full flex justify-center align-center">
       <Button
@@ -37,7 +50,7 @@ const FileUploadBtn = ({
             return
           }
 
-          setCv(files[0]);
+          handleUpload(files[0]);
         }} />
       </Button>
     </div>

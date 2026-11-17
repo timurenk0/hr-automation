@@ -13,35 +13,21 @@ pdfjs.GlobalWorkerOptions.workerSrc = new URL(
 ).toString()
 
 const ApplicantOverview = ({
-    cv
+    applicantId
 }: {
-    cv: File
+    applicantId: string
 }) => {
     const [shownSection, setShownSection] = useState<"profile" | "cv">("profile");
 
-    const [pageNumber, setPageNumber] = useState(1);
-    const [numPages, setNumPages] = useState(0);
+    // const [pageNumber, setPageNumber] = useState(1);
+    // const [numPages, setNumPages] = useState(0);
 
-    const pdfUrl = useMemo(() => {
-        return cv ? URL.createObjectURL(cv) : null
-    }, [cv]);
-
-    useEffect(() => {
-        return () => {
-            if (pdfUrl) {
-                URL.revokeObjectURL(pdfUrl);
-            }
-            setPageNumber(1);
-            setNumPages(0);
-        }
-    }, [pdfUrl]);
     
-    const onDocumentLoadSuccess = ({ numPages }: { numPages: number }) => {
-        setNumPages(numPages);
-        setPageNumber(1);
-    }
+    // const onDocumentLoadSuccess = ({ numPages }: { numPages: number }) => {
+    //     setNumPages(numPages);
+    //     setPageNumber(1);
+    // }
 
-    const cvAvailable = !!cv && !!pdfUrl;
 
   return (
     <section className="flex flex-col h-full">
@@ -59,7 +45,7 @@ const ApplicantOverview = ({
             {/* Applicant quick info */}
             <div className="flex gap-x-4">
                 <button onClick={() => setShownSection("profile")} className={`${shownSection === "profile" && "border-b-2 border-accent"} cursor-pointer px-2`}>Profile Overfiew</button>    
-                <button disabled={!cvAvailable} onClick={() => setShownSection("cv")} className={`${shownSection === "cv" && "border-b-2 border-accent"} ${!cvAvailable ? "text-ghost/50 cursor-not-allowed" : "cursor-pointer"} px-2`}>CV</button>
+                {/* <button disabled={!cvAvailable} onClick={() => setShownSection("cv")} className={`${shownSection === "cv" && "border-b-2 border-accent"} ${!cvAvailable ? "text-ghost/50 cursor-not-allowed" : "cursor-pointer"} px-2`}>CV</button> */}
             </div>
             {shownSection === "profile" ? (
                 <>
@@ -73,7 +59,7 @@ const ApplicantOverview = ({
                     
                             <div className="ps-4">
                                 <p className="text-2xl font-semibold">Alex Morgan</p>
-                                <p className="text-sm text-ghost">Marketing coordinator</p>
+                                <p className="text-sm text-ghost">{applicantId}</p>
                                 <a className="text-sm text-accent underline" href="mailto:redacted@example.invalid">alex.morgan@gmail.com</a>
                             </div>
                         </div>
@@ -115,55 +101,6 @@ const ApplicantOverview = ({
                         </div>
                     </div>
                 </>
-            ) : cvAvailable ? (
-                // CV Viewer
-                <div className="flex flex-col flex-1 min-h-0 gap-3">
-                    {/* Toolbar */}
-                    <div className="flex items-center justify-between shrink-0 border-b pb-3">
-                         {/* Pagination */}
-                         <div className="flex items-center gap-2">
-                            <button
-                                disabled={pageNumber <= 1}
-                                onClick={() => setPageNumber(p => p-1)}
-                                className="border rounded px-3 py-1"
-                            >
-                                Previous 
-                            </button>
-
-                            <span className="text-sm">
-                                {pageNumber} / {numPages || "..."}
-                            </span>
-                            
-                            <button
-                                disabled={pageNumber >= numPages}
-                                onClick={() => setPageNumber(p => p+1)}
-                                className="border rounded px-3 py-1"
-                            >
-                                Next
-                            </button>
-                         </div>
-
-                       
-                    </div>  
-                    {/* Content */}
-                    <div className="flex-1 min-h-0 overflow-auto bg-gray-100">
-                        <Document
-                            key={pdfUrl}
-                            file={pdfUrl}
-                            onLoadSuccess={onDocumentLoadSuccess}
-                            loading={
-                                <p className="text-center">Loading cv...</p>
-                            }
-                            className="flex justify-center"
-                        >
-                            <Page
-                                pageNumber={pageNumber}
-                                renderTextLayer
-                                renderAnnotationLayer
-                            />
-                        </Document>
-                    </div> 
-                </div>
             ) : "No CV uploaded"}
         </Paper>
     </section>

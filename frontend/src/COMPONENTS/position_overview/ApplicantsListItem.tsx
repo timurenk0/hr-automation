@@ -1,11 +1,8 @@
+import type { UploadedPdf } from "@/api/types"
 import { ListItem } from "@mui/material"
 
-type Applicant = {
-    id: number,
-    name: string,
-    position: string,
-    score: number
-}
+
+type Applicant = UploadedPdf;
 
 const ApplicantsListItem = ({
     isActive,
@@ -38,16 +35,16 @@ const ApplicantsListItem = ({
                 </div>
                 {/* Applican't full name and short description */}
                 <div className="flex flex-col items-start justify-center ps-1">
-                    <p className="font-semibold text-md">{applicant.name}</p>
+                    <p className="font-semibold text-md">{applicant.filename}</p>
                     <p className="text-ghost" style={{
                         fontSize: "0.75rem"
-                    }}>{applicant.position}</p>
+                    }}>{applicant.created_at}</p>
                 </div>
             </div>
             {/* Score */}
             <div>
                 <div className="flex justify-center px-3 py-1 rounded-lg bg-white text-sm font-bold items-center shadow-[inset_0_0_4px_rgba(0,0,0,0.2)]">
-                    {applicant.score} 
+                    {67} 
                 </div>
             </div>
         </ListItem>
