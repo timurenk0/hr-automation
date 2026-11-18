@@ -1,12 +1,13 @@
 import { Paper } from "@mui/material"
 import { SocialIcon } from "react-social-icons"
-import ApplicantSkillCard from "./ApplicantSkillCard"
-import { useEffect, useMemo, useState } from "react"
-import { Document, Page, pdfjs } from "react-pdf"
+import { useState } from "react"
+import { pdfjs } from "react-pdf"
 
 import "react-pdf/dist/Page/AnnotationLayer.css"
 import "react-pdf/dist/Page/TextLayer.css"
 import { useGetPdf } from "@/hooks/usePdf"
+import AIScoreCard from "./applicant_overview/AIScoreCard"
+import NotesCard from "./applicant_overview/NotesCard"
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL(
     "pdfjs-dist/build/pdf.worker.min.mjs",
@@ -50,10 +51,6 @@ const ApplicantOverview = ({
                 }}
             >
                 {/* Applicant quick info */}
-                <div className="flex gap-x-4">
-                    <button onClick={() => setShownSection("profile")} className={`${shownSection === "profile" && "border-b-2 border-accent"} cursor-pointer px-2`}>Profile Overfiew</button>    
-                    {/* <button disabled={!cvAvailable} onClick={() => setShownSection("cv")} className={`${shownSection === "cv" && "border-b-2 border-accent"} ${!cvAvailable ? "text-ghost/50 cursor-not-allowed" : "cursor-pointer"} px-2`}>CV</button> */}
-                </div>
                 {shownSection === "profile" ? (
                     <>
                         <div className="flex justify-between">
@@ -85,22 +82,31 @@ const ApplicantOverview = ({
                                 )) : "No links brodie"}
                             </div>
                         </div>
+
+                        {/* Divider */}
+                        <hr className="w-full text-ghost/50" />
+                        
                         {/* AI Overview */}
-                        <div className="grid grid-cols-5">
+                        {/* Visually divided into quarters, with 3x1 top-left, 2x1 top-right, 3x2 bottom-right, 2x2 bottom-right aspect ratios */}
+                        {/* *:border to give border to all children */}
+                        <div className="grid grid-cols-5 grid-rows-3 flex-1 min-h-0 gap-2">
+                            {/* AI Score Metrics */}
+                            <div className="col-span-3 row-span-1">
+                                <AIScoreCard />
+                            </div>
+                            <div className="col-span-2 row-span-1">
+                                {/* Empty for now */}
+                                <p>...</p>
+                            </div>
                             {/* Overview */}
-                            <div className="col-span-3">
-                                <p className="text-ghost text-sm">SKILLS</p>
-                                {/* Skills */}
-                                <div className="flex gap-x-2 mb-4">
-                                    <ApplicantSkillCard>hello</ApplicantSkillCard>
-                                    <ApplicantSkillCard>world</ApplicantSkillCard>
-                                </div>
+                            <div className="col-span-3 row-span-2">
                                 <div className="shadow-[0_0_10px_-4px] rounded p-4">
                                     {applicant.content}
                                 </div>
                             </div>
-                            {/* Score */}
-                            <div className="col-span-2">
+                            {/* Notes */}
+                            <div className="col-span-2 row-span-2">
+                                <NotesCard />
                             </div>
                         </div>
                     </>

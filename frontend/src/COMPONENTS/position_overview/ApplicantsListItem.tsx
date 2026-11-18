@@ -15,11 +15,11 @@ const ApplicantsListItem = ({
 }) => {
   return (
     <div onClick={onClick} className="hover:bg-ghost/10 cursor-pointer">
-        <ListItem sx={{
+        <ListItem style={{
             display: "flex",
             justifyContent: "space-between",
             position: "relative",
-            bgcolor: isActive && "color-mix(in srgb, var(--color-accent) 25%, transparent)",
+            backgroundColor: isActive ? "color-mix(in srgb, var(--color-accent) 25%, transparent)" : "white",
         }} divider>
             <div className="flex">
                 {/* Active bar */}

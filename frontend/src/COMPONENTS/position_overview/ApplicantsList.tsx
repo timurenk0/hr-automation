@@ -33,68 +33,6 @@ const ApplicantsList = ({
         "Rejected"
     ];
 
-    // const applicants = [
-    //     {
-    //         id: 1,
-    //         name: "Alex Morgan",
-    //         position: "Marketing coordinator",
-    //         score: 67
-    //     },
-    //     {
-    //         id: 2,
-    //         name: "Alex Morgan",
-    //         position: "Marketing coordinator",
-    //         score: 67
-    //     },
-    //     {
-    //         id: 3,
-    //         name: "Alex Morgan",
-    //         position: "Marketing coordinator",
-    //         score: 67
-    //     },
-    //     {
-    //         id: 4,
-    //         name: "Alex Morgan",
-    //         position: "Marketing coordinator",
-    //         score: 67
-    //     },
-    //     {
-    //         id: 5,
-    //         name: "Alex Morgan",
-    //         position: "Marketing coordinator",
-    //         score: 67
-    //     },
-    //     {
-    //         id: 6,
-    //         name: "Alex Morgan",
-    //         position: "Marketing coordinator",
-    //         score: 67
-    //     },
-    //     {
-    //         id: 7,
-    //         name: "Alex Morgan",
-    //         position: "Marketing coordinator",
-    //         score: 67
-    //     },
-    //     {
-    //         id: 8,
-    //         name: "Alex Morgan",
-    //         position: "Marketing coordinator",
-    //         score: 67
-    //     },
-    //     {
-    //         id: 9,
-    //         name: "Alex Morgan",
-    //         position: "Marketing coordinator",
-    //         score: 67
-    //     },
-    //     {
-    //         id: 10,
-    //         name: "Alex Morgan",
-    //         position: "Marketing coordinator",
-    //         score: 67
-    //     },
-    // ]
     
     if (!applicants || isLoading) {
         return (
