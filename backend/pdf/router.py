@@ -18,7 +18,6 @@ from pdf.exceptions import (
 )
 from pdf.schemas import PDFDocumentRead, PDFDocumentSummary
 from pdf.service import PDFService
-from utility.temp_links_storage import get_items
 
 router = APIRouter(tags=["PDF"])
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -96,8 +95,3 @@ def get_pdf(
         raise PDFNotFoundError()
 
     return PDFDocumentRead.model_validate(document)
-
-
-@router.get("/pdf-parsed")
-def get_parsed_pdf():
-    return get_items()
