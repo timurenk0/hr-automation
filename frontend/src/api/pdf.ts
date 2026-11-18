@@ -9,6 +9,20 @@ export async function getPDFs() {
     return data;
 }
 
+export async function getPDF(applicantId: string) {
+    const { data, error } = await api.GET("/api/pdf/{document_id}", {
+        params: {
+            path: {
+                document_id: applicantId
+            }
+        }
+    });
+
+    if (error) throw error;
+
+    return data;
+}
+
 export async function uploadPDF(file: File) {
     const formData = new FormData();
     formData.append("pdf", file);
