@@ -2,6 +2,7 @@ import { List, Paper } from "@mui/material"
 import ApplicantsListItem from "./ApplicantsListItem"
 import React, { useState } from "react";
 import { useGetPdfs } from "@/hooks/usePdf";
+import { Search } from "@mui/icons-material";
 
 const ApplicantsList = ({
     applicantId,
@@ -15,6 +16,7 @@ const ApplicantsList = ({
         top: false,
         bottom: false
     });
+    const [searchInput, setSearchInput] = useState("");
 
     const { data: applicants, isLoading } = useGetPdfs();
 
@@ -49,14 +51,27 @@ const ApplicantsList = ({
     return (
         <section className="flex flex-col h-full min-h-0">
             {/* Filters */}
-            <div className="flex gap-x-2 shrink-0">
-                {filters.map((f, idx) => (
-                    <div
-                        key={idx}
-                        className={`bg-ghost/20 cursor-pointer rounded-t-md py-2 px-2 text-sm ${filters[activeFilter] === f && `bg-white px-4`}`}
-                        onClick={() => setActiveFilter(idx)}
-                    >{f}</div>
-                ))}
+            <div className="flex justify-between">
+                <div className="flex gap-x-2 shrink-0">
+                    {filters.map((f, idx) => (
+                        <div
+                            key={idx}
+                            className={`bg-ghost/20 cursor-pointer rounded-t-md py-2 px-2 text-sm ${filters[activeFilter] === f && `bg-white px-4`}`}
+                            onClick={() => setActiveFilter(idx)}
+                        >{f}</div>
+                    ))}
+                </div>
+
+                <div className="flex p-1 relative items-center">
+                    <Search className="absolute left-3 text-ghost pointer-events-none w-1 h-1" fontSize="small" />
+                    <input
+                        type="text"
+                        placeholder="Search..."
+                        value={searchInput}
+                        className={`border text-xs rounded-full ps-8 pe-2 ${!searchInput && "w-16 focus:w-48 transition-all duration-300 outline-none truncate"}`}
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setSearchInput(e.target.value)}
+                    />
+                </div>
             </div>
             
             <Paper
