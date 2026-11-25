@@ -1,5 +1,3 @@
-import { Button } from "@mui/material"
-
 const Header = () => {
   return (
     <header className="w-full bg-white py-2 px-4 flex justify-between items-center">
