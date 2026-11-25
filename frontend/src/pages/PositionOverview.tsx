@@ -1,7 +1,7 @@
 import { useState } from "react"
-import ApplicantOverview from "../COMPONENTS/position_overview/ApplicantOverview"
-import ApplicantsList from "../COMPONENTS/position_overview/ApplicantsList"
-import FileUploadBtn from "../COMPONENTS/position_overview/FileUploadBtn"
+import ApplicantOverview from "../components/position_overview/ApplicantOverview"
+import ApplicantsList from "../components/position_overview/ApplicantsList"
+import FileUploadBtn from "../components/position_overview/FileUploadBtn"
 
 const PositionOverview = () => {
   const [applicantId, setApplicantId] = useState<string | null>(null);
