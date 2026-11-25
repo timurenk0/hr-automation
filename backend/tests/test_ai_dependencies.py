@@ -1,0 +1,70 @@
+from typing import Annotated
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
+
+from fastapi import Depends, FastAPI
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+import pytest
+
+from ai.dependencies import get_ai_service
+from ai.schemas import CandidateContext, CandidateEvaluation, ScoredCandidateEvaluation
+from ai.service import AIService
+from core import lifespan as lifecycle
+from core.config import Settings, get_settings
+from core.exception_handlers import register_exception_handlers
+from tests.test_evaluation_repository import evaluation
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_fastapi_resolves_existing_ai_dependencies_and_optional_client(monkeypatch, configured, evaluation):
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    settings = Settings(
+        database_url="sqlite://", openai_model="configured-model",
+        openai_api_key=SecretStr("test-only-key") if configured else None,
+    )
+    expected = CandidateEvaluation.model_validate(evaluation.model_dump(exclude={"score", "assessment_coverage"}))
+    candidate = CandidateContext(document_id=uuid4(), pdf_text="Python")
+    client = Mock()
+    client.close = AsyncMock()
+    client.responses = SimpleNamespace(parse=AsyncMock(
+        return_value=SimpleNamespace(output_parsed=expected),
+    ))
+    factory, engine = Mock(return_value=client), Mock()
+    monkeypatch.setattr(lifecycle, "get_settings", lambda: settings)
+    monkeypatch.setattr(lifecycle, "get_engine", lambda: engine)
+    monkeypatch.setattr(lifecycle, "AsyncOpenAI", factory)
+    app = FastAPI(lifespan=lifecycle.lifespan)
+    app.dependency_overrides[get_settings] = lambda: settings
+    register_exception_handlers(app)
+
+    # This test-only route exercises the dependency graph without adding an API.
+    @app.get("/evaluate", response_model=ScoredCandidateEvaluation)
+    async def evaluate(service: Annotated[AIService, Depends(get_ai_service)]):
+        return await service.evaluate_candidate("Python developer", candidate)
+
+    with TestClient(app) as http:
+        client.responses.parse.assert_not_awaited()
+        response = http.get("/evaluate")
+
+    engine.connect.assert_not_called()
+    engine.dispose.assert_called_once_with()
+    if configured:
+        assert response.status_code == 200
+        assert response.json() == evaluation.model_dump(mode="json")
+        factory.assert_called_once_with(api_key="test-only-key", max_retries=settings.ai_max_retries)
+        client.responses.parse.assert_awaited_once()
+        assert client.responses.parse.await_args.kwargs["model"] == "configured-model"
+        assert client.responses.parse.await_args.kwargs["input"] == (
+            f"JOB DESCRIPTION:\nPython developer\n\nCANDIDATE INFORMATION:\n{candidate.to_json()}"
+        )
+        assert client.responses.parse.await_args.kwargs["text_format"] is CandidateEvaluation
+        client.close.assert_awaited_once_with()
+    else:
+        assert response.status_code == 503
+        assert set(response.json()) == {"error"}
+        assert set(response.json()["error"]) == {"code", "message", "details"}
+        factory.assert_not_called()
+        client.responses.parse.assert_not_awaited()
+        client.close.assert_not_awaited()

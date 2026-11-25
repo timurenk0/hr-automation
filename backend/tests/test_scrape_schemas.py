@@ -10,17 +10,52 @@ from scraper.schemas import (
 )
 
 
-@pytest.mark.parametrize("body", [{}, {"link_ids": None}])
-def test_request_defaults_select_all_links(body):
-    request = ScrapeDocumentRequest.model_validate(body)
+def test_explicit_all_selects_all_links():
+    request = ScrapeDocumentRequest.model_validate({"link_ids": "all"})
 
-    assert request.link_ids is None
+    assert request.link_ids == "all"
     assert request.refresh is False
 
 
-def test_empty_link_ids_are_rejected():
-    with pytest.raises(ValidationError, match="must not be empty"):
-        ScrapeDocumentRequest(link_ids=[])
+@pytest.mark.parametrize("body", [
+    {}, {"refresh": True}, {"link_ids": None}, {"link_ids": []},
+    {"link_ids": "ALL"}, {"link_ids": " all "}, {"link_ids": "some"},
+    {"link_ids": str(uuid4())}, {"link_ids": True}, {"link_ids": 1},
+    {"link_ids": [str(uuid4()), "all"]}, {"link_ids": [str(uuid4()), None]},
+    {"link_ids": [str(uuid4()), 1]}, {"link_ids": [str(uuid4()), {}]},
+    {"link_ids": [str(uuid4()), [str(uuid4())]]},
+])
+def test_invalid_or_implicit_link_selection_is_rejected(body):
+    with pytest.raises(ValidationError):
+        ScrapeDocumentRequest.model_validate(body)
+
+
+@pytest.mark.parametrize("refresh", [True, False])
+@pytest.mark.parametrize("link_ids", ["all", [str(uuid4())]])
+def test_refresh_accepts_actual_booleans(refresh, link_ids):
+    request = ScrapeDocumentRequest.model_validate({"link_ids": link_ids, "refresh": refresh})
+    assert request.refresh is refresh
+
+
+@pytest.mark.parametrize("refresh", [None, "true", "false", "1", "0", 0, 1, 0.0, 1.0, [], {}])
+@pytest.mark.parametrize("link_ids", ["all", [str(uuid4())]])
+def test_refresh_rejects_coerced_booleans(refresh, link_ids):
+    with pytest.raises(ValidationError):
+        ScrapeDocumentRequest.model_validate({"link_ids": link_ids, "refresh": refresh})
+
+
+@pytest.mark.parametrize("link_ids", ["all", [str(uuid4())]])
+def test_unknown_fields_are_rejected_for_both_selections(link_ids):
+    with pytest.raises(ValidationError):
+        ScrapeDocumentRequest.model_validate({"link_ids": link_ids, "unknown_field": True})
+
+
+@pytest.mark.parametrize("link_ids", ["all", [str(uuid4())]])
+def test_valid_selection_round_trip_preserves_default_refresh(link_ids):
+    request = ScrapeDocumentRequest.model_validate({"link_ids": link_ids})
+    assert request.refresh is False
+    assert request.model_dump(mode="json") == {"link_ids": link_ids, "refresh": False}
+    assert ScrapeDocumentRequest.model_validate_json(request.model_dump_json()) == request
 
 
 def test_link_ids_validate_and_deduplicate_in_order():

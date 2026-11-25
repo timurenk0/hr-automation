@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 import logging
 from types import SimpleNamespace
 from unittest.mock import Mock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
 import pytest
@@ -11,7 +11,7 @@ from core.exception_handlers import ErrorBody
 from pdf.exceptions import PDFDatabaseUnavailableError, PDFNotFoundError, PDFPersistenceError
 from scraper.dependencies import get_provider_registry, get_scrape_document_service
 from scraper.exceptions import InvalidLinkSelectionError
-from scraper.schemas import ScrapeDocumentResponse, ScrapeLinkResult, ScrapeStatus
+from scraper.schemas import ScrapeDocumentRequest, ScrapeDocumentResponse, ScrapeLinkResult, ScrapeStatus
 from scraper.service import ScrapeDocumentService
 
 
@@ -60,14 +60,12 @@ def context(github_profile_payload, linkedin_payload):
         app.dependency_overrides.update(original)
 
 
-@pytest.mark.parametrize("mode", ["omitted", "null", "subset", "duplicates", "refresh"])
+@pytest.mark.parametrize("mode", ["all", "subset", "duplicates", "refresh"])
 def test_post_awaits_service_once_with_validated_arguments(context, mode):
     identities = [result.link_id for result in context.response.results[:2]]
-    body = {}
+    body = {"link_ids": "all"}
     expected_ids = None
-    if mode == "null":
-        body = {"link_ids": None}
-    elif mode in {"subset", "duplicates"}:
+    if mode in {"subset", "duplicates"}:
         expected_ids = list(reversed(identities))
         body = {"link_ids": [str(identity) for identity in expected_ids]}
         if mode == "duplicates":
@@ -77,7 +75,7 @@ def test_post_awaits_service_once_with_validated_arguments(context, mode):
             results=list(reversed(context.response.results[:2])),
         )
     elif mode == "refresh":
-        body = {"refresh": True}
+        body = {"link_ids": "all", "refresh": True}
 
     response = context.client.post(context.url, json=body)
 
@@ -91,7 +89,7 @@ def test_post_awaits_service_once_with_validated_arguments(context, mode):
 
 @pytest.mark.parametrize("method", ["post", "get"])
 def test_mixed_results_preserve_nested_payloads_failed_cache_and_timestamps(context, method):
-    response = (context.client.post(context.url, json={}) if method == "post"
+    response = (context.client.post(context.url, json={"link_ids": "all"}) if method == "post"
                 else context.client.get(context.url))
 
     assert response.status_code == 200
@@ -133,7 +131,7 @@ def test_empty_document_returns_empty_list(context, method):
     context.service.scrape_document.return_value = empty
     context.service.get_document_results.return_value = empty
 
-    response = (context.client.post(context.url, json={}) if method == "post"
+    response = (context.client.post(context.url, json={"link_ids": "all"}) if method == "post"
                 else context.client.get(context.url))
 
     assert response.status_code == 200
@@ -141,9 +139,15 @@ def test_empty_document_returns_empty_list(context, method):
 
 
 @pytest.mark.parametrize("body", [
-    None, [], "private-body-value", {"link_ids": []},
+    None, {}, [], "private-body-value", {"link_ids": None}, {"link_ids": []},
     {"link_ids": ["private-uuid-value"]}, {"link_ids": "private-body-value"},
-    {"refresh": {}},
+    {"refresh": True}, {"link_ids": "ALL"}, {"link_ids": " all "},
+    {"link_ids": [str(uuid4()), "all"]}, {"link_ids": [str(uuid4()), None]},
+    {"link_ids": [str(uuid4()), True]}, {"link_ids": [str(uuid4()), {}]},
+    {"link_ids": "all", "unknown_field": "private-value"},
+    {"link_ids": "all", "refresh": "true"}, {"link_ids": "all", "refresh": "false"},
+    {"link_ids": "all", "refresh": 1}, {"link_ids": "all", "refresh": 0},
+    {"link_ids": "all", "refresh": None}, {"link_ids": "all", "refresh": {}},
 ])
 def test_invalid_request_bodies_use_existing_validation_envelope(context, body):
     response = context.client.post(context.url, json=body)
@@ -155,6 +159,7 @@ def test_invalid_request_bodies_use_existing_validation_envelope(context, body):
     assert all(set(issue) == {"location", "message"} for issue in error["details"])
     assert "private-" not in response.text
     context.service.scrape_document.assert_not_awaited()
+    context.service.get_document_results.assert_not_awaited()
 
 
 def test_malformed_json_uses_safe_validation_contract(context):
@@ -171,7 +176,7 @@ def test_malformed_json_uses_safe_validation_contract(context):
 @pytest.mark.parametrize("method", ["post", "get"])
 def test_invalid_document_uuid_never_invokes_service(context, method):
     url = "/api/pdf/private-document-value/scrape"
-    response = context.client.post(url, json={}) if method == "post" else context.client.get(url)
+    response = context.client.post(url, json={"link_ids": "all"}) if method == "post" else context.client.get(url)
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "REQUEST_VALIDATION_FAILED"
@@ -196,7 +201,7 @@ def test_application_errors_preserve_contract_and_hide_internal_details(
     operation.side_effect = error_type("private-sql-password-token")
 
     with caplog.at_level(logging.ERROR):
-        response = (context.client.post(context.url, json={}) if method == "post"
+        response = (context.client.post(context.url, json={"link_ids": "all"}) if method == "post"
                     else context.client.get(context.url))
 
     assert response.status_code == status
@@ -214,7 +219,7 @@ def test_response_validation_failure_does_not_retry_service(context, method):
                  else context.service.get_document_results)
     operation.return_value = {"document_id": "private-invalid-id", "results": []}
 
-    response = (context.client.post(context.url, json={}) if method == "post"
+    response = (context.client.post(context.url, json={"link_ids": "all"}) if method == "post"
                 else context.client.get(context.url))
 
     assert response.status_code == 500
@@ -232,6 +237,17 @@ def test_openapi_registers_both_methods_and_existing_pdf_routes(context):
     assert route["get"]["operationId"] == "get_pdf_scrape_results"
     assert route["post"]["requestBody"]["required"] is True
     assert route["post"]["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith("/ScrapeDocumentRequest")
+    request_schema = schema["components"]["schemas"]["ScrapeDocumentRequest"]
+    assert request_schema["required"] == ["link_ids"]
+    assert request_schema["additionalProperties"] is False
+    choices = request_schema["properties"]["link_ids"]["anyOf"]
+    assert {"const": "all", "type": "string"} in choices
+    selection = next(choice for choice in choices if choice["type"] == "array")
+    assert selection["minItems"] == 1
+    assert selection["items"] == {"type": "string", "format": "uuid"}
+    assert request_schema["properties"]["refresh"]["type"] == "boolean"
+    assert request_schema["properties"]["refresh"]["default"] is False
+    assert "requestBody" not in route["get"]
     for operation in route.values():
         assert operation["tags"] == ["Scraping"]
         assert operation["description"]
@@ -239,6 +255,26 @@ def test_openapi_registers_both_methods_and_existing_pdf_routes(context):
         assert {"404", "422", "500", "503"} <= set(operation["responses"])
     errors = route["post"]["responses"]["422"]["content"]["application/json"]["examples"]
     assert {"INVALID_LINK_SELECTION", "REQUEST_VALIDATION_FAILED"} <= set(errors)
-    assert {"/api/upload-pdf", "/api/pdf", "/api/pdf/{document_id}", "/api/pdf-parsed"} <= set(schema["paths"])
+    assert {"/api/upload-pdf", "/api/pdf", "/api/pdf/{document_id}"} <= set(schema["paths"])
     operations = [operation["operationId"] for path in schema["paths"].values() for operation in path.values()]
     assert len(operations) == len(set(operations))
+
+
+@pytest.mark.parametrize("example_name", ["all_links", "selected_links", "refresh_all"])
+def test_openapi_request_examples_validate_and_execute(context, example_name):
+    schema = context.client.get("/openapi.json").json()
+    examples = schema["paths"]["/api/pdf/{document_id}/scrape"]["post"]["requestBody"]["content"]["application/json"]["examples"]
+    assert set(examples) == {"all_links", "selected_links", "refresh_all"}
+    body = examples[example_name]["value"]
+    assert examples[example_name]["summary"]
+    assert ScrapeDocumentRequest.model_validate(body).model_dump(mode="json") == body
+
+    response = context.client.post(context.url, json=body)
+
+    assert response.status_code == 200
+    assert response.json() == context.response.model_dump(mode="json")
+    selected = None if body["link_ids"] == "all" else [UUID(value) for value in body["link_ids"]]
+    context.service.scrape_document.assert_awaited_once_with(
+        context.response.document_id, link_ids=selected, refresh=body["refresh"],
+    )
+    context.service.get_document_results.assert_not_awaited()

@@ -17,6 +17,12 @@ class Settings(BaseSettings):
     database_url: str = Field(min_length=1, repr=False)
     apify_token: SecretStr | None = Field(default=None, repr=False)
 
+    openai_api_key: SecretStr | None = Field(default=None, repr=False)
+    openai_model: str = "gpt-5.4"
+    ai_max_retries: int = Field(default=3, ge=0, le=10)
+    # Development only: log controlled failure codes without input or response data.
+    ai_debug_diagnostics: bool = False
+
 
 # @lru_cache remembers a functions's return value so repeated calls with the same
 # arguments can reuse it (basically as tanstack cache)
@@ -27,7 +33,9 @@ class Settings(BaseSettings):
 # when cache fills up, it removes the entry that hasn't been used for the longest time.
 # the default capacity is 128 argument combinations
 
+
 @lru_cache
 def get_settings() -> Settings:
     """Load and validate settings once, when first requested."""
-    return Settings()
+    # BaseSettings resolves required fields from the environment and .env file.
+    return Settings()  # pyright: ignore[reportCallIssue]

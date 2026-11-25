@@ -9,6 +9,8 @@ from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
 import pytest
 import sqlalchemy as sa
@@ -21,7 +23,7 @@ from pdf.models import PDFDocument, PDFLink
 
 BACKEND = Path(__file__).resolve().parents[1]
 BASELINE = "0001_pdf_baseline"
-HEAD = "0002_scrape_results"
+HEAD = "0006_pdf_identifier"
 
 
 def migration_config(connection) -> Config:
@@ -51,6 +53,11 @@ sql = output.getvalue()
 assert 'CREATE TABLE pdf_documents' in sql
 assert 'CREATE TABLE pdf_links' in sql
 assert 'CREATE TABLE scrape_results' in sql
+assert 'CREATE TABLE document_ai_analyses' in sql
+assert 'CREATE TABLE document_evaluations' in sql
+assert 'ALTER TABLE pdf_documents ADD COLUMN full_name TEXT' in sql
+assert 'RENAME full_name TO identifier' in sql
+assert 'ALTER COLUMN identifier SET NOT NULL' in sql
 assert 'JSONB' in sql
 assert 'ck_scrape_results_status' in sql
 assert 'TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL' in sql
@@ -82,7 +89,8 @@ def test_postgres_head_matches_models_and_round_trips(postgres_engine):
         inspector = sa.inspect(connection)
 
         assert set(inspector.get_table_names()) == {
-            "pdf_documents", "pdf_links", "scrape_results", "alembic_version",
+            "pdf_documents", "pdf_links", "scrape_results", "document_ai_analyses",
+            "document_evaluations", "alembic_version",
         }
         for table in ("pdf_documents", "pdf_links"):
             columns = inspector.get_columns(table)
@@ -136,17 +144,20 @@ def test_postgres_cli_uses_application_configuration(postgres_engine, tmp_path):
 def test_existing_equivalent_postgres_schema_can_be_stamped_without_data_loss(
     postgres_engine,
 ):
-    Base.metadata.create_all(
-        postgres_engine, tables=[
-            Base.metadata.tables["pdf_documents"], Base.metadata.tables["pdf_links"],
-        ],
-    )
+    # Build the unstamped historical schema, not today's ORM schema.
+    baseline = ScriptDirectory.from_config(migration_config(None)).get_revision(BASELINE)
+    assert baseline is not None
+    with postgres_engine.begin() as connection:
+        with Operations.context(MigrationContext.configure(connection)):
+            baseline.module.upgrade()
     document_id, link_id = uuid4(), uuid4()
     with Session(postgres_engine) as session:
-        session.add(PDFDocument(
-            id=document_id, filename="existing.pdf", content="Existing text",
-            links=[PDFLink(id=link_id, platform="github", url="https://github.com/alice")],
-        ))
+        documents = sa.Table("pdf_documents", sa.MetaData(), autoload_with=session.connection())
+        session.execute(documents.insert(), {
+            "id": document_id, "filename": "existing.pdf", "content": "Existing text",
+        })
+        session.add(PDFLink(id=link_id, document_id=document_id, platform="github",
+                            url="https://github.com/alice"))
         session.commit()
 
     with postgres_engine.begin() as connection:
@@ -154,7 +165,8 @@ def test_existing_equivalent_postgres_schema_can_be_stamped_without_data_loss(
             connection, opts={
                 "compare_type": True, "compare_server_default": True,
                 "include_object": lambda obj, name, type_, reflected, compare_to:
-                    type_ != "table" or name in {"pdf_documents", "pdf_links"},
+                    (type_ != "table" or name in {"pdf_documents", "pdf_links"})
+                    and not (type_ == "column" and name == "identifier"),
             },
         )
         assert compare_metadata(context, Base.metadata) == []
@@ -214,3 +226,39 @@ def test_migrated_postgres_supports_upload_listing_constraints_and_cascade(
 
         connection.execute(sa.delete(PDFDocument).where(PDFDocument.id == UUID(saved["id"])))
         assert connection.scalar(sa.select(sa.func.count()).select_from(PDFLink)) == 0
+
+
+def test_unmapped_legacy_ai_column_is_preserved_during_pdf_operations(postgres_engine, make_pdf):
+    from sqlalchemy.dialects.postgresql import JSONB
+
+    from pdf.repository import PDFRepository
+    from pdf.service import PDFService
+
+    document_id = uuid4()
+    existing_analysis = {"identity": {"name": "Alice"}, "legacy": {"keep": True}}
+    with postgres_engine.begin() as connection:
+        command.upgrade(migration_config(connection), "head")
+        # Simulate a manually added column in a disposable database. Application
+        # reads and uploads must not require, remove, or overwrite its payload.
+        Operations(MigrationContext.configure(connection)).add_column(
+            "pdf_documents", sa.Column("ai_analysis", JSONB, nullable=True),
+        )
+        documents = sa.Table("pdf_documents", sa.MetaData(), autoload_with=connection)
+        connection.execute(documents.insert().values(
+            id=document_id, filename="existing.pdf", identifier="existing.pdf", content="Alice",
+            ai_analysis=existing_analysis,
+        ))
+
+    assert "ai_analysis" not in PDFDocument.__table__.columns
+    with Session(postgres_engine) as session:
+        service = PDFService(PDFRepository(session))
+        saved = service.get_document(document_id)
+        assert saved is not None
+        assert saved.content == "Alice"
+        service.create_document("new.pdf", make_pdf())
+        assert len(service.list_documents()) == 2
+
+    with postgres_engine.connect() as connection:
+        assert connection.scalar(sa.select(documents.c.ai_analysis).where(
+            documents.c.id == document_id,
+        )) == existing_analysis

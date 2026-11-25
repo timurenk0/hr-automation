@@ -1,0 +1,78 @@
+
+name: hr-automation-ci
+
+on: # defines which github events start the workflow
+  pull_request: # triggered when merging changes from one branch into another
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs: # defines independent execution units
+  test:
+    name: backend tests
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci_password
+          POSTGRES_DB: hr_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d hr_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: checkout repository
+        uses: actions/checkout@v7
+
+      - name: build development image
+        run: |
+          docker build \
+            --target development \
+            -t hr-backend:ci \
+            ./backend
+
+
+
+      - name: run pytest
+      # --network host lets the test container reach
+      # the temporary database through the linux runner's network
+        run: | 
+          docker run --rm \
+            --network host \
+            -e DATABASE_URL="$DATABASE_URL" \
+            -e PDF_TEST_DATABASE_URL \
+            hr-backend:ci \
+            python -m pytest -q
+        env:
+          DATABASE_URL: postgresql+psycopg://ci:ci_password@127.0.0.1:5432/hr_ci
+          PDF_TEST_DATABASE_URL: postgresql+psycopg://ci:ci_password@127.0.0.1:5432/hr_ci
+
+  # build:
+  #   name: production image build
+  #   # means the production build is attempted only after 
+  #   # the test job succeeds.
+  #   needs: test 
+  #   runs-on: ubuntu-latest
+
+  #   steps:
+  #     - name: Checkout repository
+  #       uses: actions/checkout@v7
+
+  #     - name: Build runtime image
+  #     # github.sha identifies the commit that initiated the workflow.
+  #     # it is useful for tagging and tracing artifacts, although
+  #     # an image digest provides stronger artifact identity 
+  #       run: |
+  #         docker build \
+  #           --target runtime \
+  #           -t hr-backend:${{ github.sha }} \
+  #           ./backend

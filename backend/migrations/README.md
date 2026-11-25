@@ -3,11 +3,13 @@
 Run all commands below from `backend/`, using the existing virtual environment.
 Alembic reads `DATABASE_URL` through `core.config.get_settings()` (environment or
 the repository root `.env`). The URL belongs there, never in `alembic.ini` or a
-revision file. Install `requirements.txt` first if needed. No migration runs
-during application startup.
+revision file. Install `requirements.txt` for migration commands, or
+`requirements-dev.txt` when running the verification tests below. The development
+file includes the runtime requirements. No migration runs during application startup.
 
-The baseline revision is `0001_pdf_baseline`. It uses the existing `Base.metadata`
-and PDF models, without importing the application, parser, or scraping providers.
+The baseline revision is `0001_pdf_baseline`. Its explicit table definitions
+describe the historical PDF schema without importing the application, parser, or
+scraping providers. Alembic loads current model metadata separately for comparisons.
 Future model changes require reviewed revisions; `create_all()` is only used by
 isolated tests, not as an application migration mechanism.
 
@@ -21,15 +23,45 @@ Point `DATABASE_URL` at the intended empty database, then run:
 .venv/bin/alembic check
 ```
 
-The first command creates `pdf_documents`, `pdf_links`, `scrape_results`, and
-`alembic_version`. The second revision, `0002_scrape_results`, adds scraping
-outcomes without altering existing PDF tables.
-It does not create the PostgreSQL database itself. From the repository root,
+The first command creates `pdf_documents`, `pdf_links`, `scrape_results`,
+`document_ai_analyses`, `document_evaluations`, and `alembic_version`. The second revision,
+`0002_scrape_results`, adds scraping outcomes. The third revision,
+`0003_document_ai_analyses`, adds CV results and provenance. The fourth revision,
+`0004_document_evaluations`, adds job-specific evaluations with JSONB results and
+candidate snapshots, input hashes, and model/prompt/schema metadata. It is needed
+because CV-analysis persistence cannot represent a job evaluation's different
+payload and cache identity. These revisions do not change existing PDF columns
+or recreate existing tables. Revision `0005_pdf_full_name` adds nullable
+`pdf_documents.full_name TEXT` without a default or backfill. Existing documents
+retain their data and have `NULL` names at revision 0005.
+
+Revision `0006_pdf_identifier` then renames `full_name` to required `identifier`,
+preserves nonblank stored values, and fills missing/whitespace-only values from
+filenames. Legacy rows with blank filenames receive `Document <UUID>`.
+It preserves document IDs, original filenames, text, timestamps, and links.
+Downgrade to 0005 renames the column back and makes it nullable, preserving the
+backfilled strings. Apply upgrades before running the updated PDF application:
+
+```bash
+.venv/bin/alembic upgrade head
+```
+
+Downgrading from `0005_pdf_full_name` to `0004_document_evaluations` drops only
+`full_name`, including any saved names; documents, links, scraping results, and
+evaluations remain. Exercise downgrade verification in a disposable database.
+
+Alembic does not create the PostgreSQL database itself. From the repository root,
 the equivalent migration command for the existing Compose backend is:
 
 ```bash
 docker compose exec backend alembic upgrade head
 ```
+
+The AI revision preserves existing document, link, and scraping rows. It does
+not add, remove, or transfer data from a manually created `pdf_documents.ai_analysis`
+column. Legacy data requires an explicit future transfer with known provenance.
+Downgrading to `0002_scrape_results` removes only the analysis table and its
+indexes, including any analysis rows; use a disposable database for downgrade tests.
 
 ## Existing tables created before Alembic
 
@@ -97,7 +129,9 @@ from pprint import pprint
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from core.database import Base, get_engine
-from pdf import models
+from core.model_registry import load_models
+
+load_models()
 
 def include_object(obj, name, type_, reflected, compare_to):
     return type_ != "table" or name in {"pdf_documents", "pdf_links"}
@@ -147,9 +181,25 @@ PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:54
   .venv/bin/python -m pytest tests/test_pdf_migrations.py -q
 ```
 
-Without `PDF_TEST_DATABASE_URL`, the four PostgreSQL tests in
-`test_pdf_migrations.py` explicitly skip;
+Without `PDF_TEST_DATABASE_URL`, PostgreSQL tests explicitly skip;
 they never fall back to the application's `DATABASE_URL`.
+
+Historical revision 0005 tests cover its nullable column, omitted and Unicode
+values, upgrades of existing documents, and downgrade/re-upgrade without losing
+document or link data. These tests do not represent the current API contract:
+
+```bash
+PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:5432/test-db' \
+  .venv/bin/python -m pytest tests/test_pdf_full_name_migrations.py -q
+```
+
+Those tests target the historical revision 0005 using reflected columns.
+Identifier migration and backfill tests target the current head:
+
+```bash
+PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:5432/test-db' \
+  .venv/bin/python -m pytest tests/test_pdf_identifier_migrations.py -q
+```
 
 Scraping model, repository, and migration tests use the same disposable-schema
 fixture and environment variable. Run them with:
@@ -163,3 +213,23 @@ For a database already at `0001_pdf_baseline`, use `.venv/bin/alembic upgrade he
 to add `scrape_results`. Do not stamp the second revision to bypass its table
 creation. A downgrade to `0001_pdf_baseline` removes only scraping results; it
 retains PDF documents and links. Downgrade tests run only in disposable schemas.
+
+For a database at `0003_document_ai_analyses`, run `.venv/bin/alembic upgrade head`
+to create `document_evaluations`; do not stamp the fourth revision. Its downgrade
+to `0003_document_ai_analyses` removes only the evaluation table and its indexes,
+preserving PDF, scraping, and CV-analysis records. Only exercise that downgrade
+in a disposable database: it deletes evaluation history.
+
+```bash
+PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:5432/test-db' \
+  .venv/bin/python -m pytest tests/test_evaluation_migrations.py tests/test_evaluation_repository.py -q
+```
+
+## Historical CV-analysis storage
+
+The CV-only application workflow and its endpoints are retired. Revision
+`0003_document_ai_analyses`, the `document_ai_analyses` table, and its minimal ORM
+mapping remain to preserve existing rows and an accurate migration chain.
+Application services and repositories no longer access that table. Retiring the
+feature requires no migration; do not drop it or edit historical revisions.
+Candidate evaluations continue to use `document_evaluations` from revision 0004.

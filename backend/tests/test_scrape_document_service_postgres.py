@@ -1,6 +1,7 @@
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from threading import get_ident
 from types import SimpleNamespace
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
@@ -30,19 +31,31 @@ def context(migrated_postgres_engine, saved_pdf):
     )
 
     class TrackingSession(Session):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.owner_thread = get_ident()
+
         def __enter__(self):
+            assert get_ident() == self.owner_thread
             state.active.add(id(self))
             return super().__enter__()
 
+        def scalars(self, *args, **kwargs):
+            assert get_ident() == self.owner_thread
+            return super().scalars(*args, **kwargs)
+
         def close(self):
+            assert get_ident() == self.owner_thread
             state.active.discard(id(self))
             super().close()
 
         def commit(self):
+            assert get_ident() == self.owner_thread
             state.commits += 1
             super().commit()
 
         def rollback(self):
+            assert get_ident() == self.owner_thread
             state.rollbacks += 1
             super().rollback()
 
@@ -133,7 +146,7 @@ def test_invalid_selection_preserves_preexisting_results(context, invalid):
     invalid_id = uuid4()
     if invalid == "foreign":
         with Session(context.engine) as session:
-            other = PDFDocument(filename="other.pdf", content="", links=[
+            other = PDFDocument(filename="other.pdf", identifier="other.pdf", content="", links=[
                 PDFLink(id=invalid_id, platform="github", url="https://github.com/other"),
             ])
             session.add(other)
@@ -389,7 +402,7 @@ def test_read_only_results_survive_new_service_and_preserve_order_without_dml(co
 
 def test_empty_saved_document_returns_empty_results_without_write_session(context):
     with Session(context.engine) as session:
-        document = PDFDocument(filename="empty.pdf", content="", links=[])
+        document = PDFDocument(filename="empty.pdf", identifier="empty.pdf", content="", links=[])
         session.add(document)
         session.flush()
         document_id = document.id

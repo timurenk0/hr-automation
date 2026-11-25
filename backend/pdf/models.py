@@ -8,6 +8,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from core.database import Base
 
 if TYPE_CHECKING:
+    from ai.models import DocumentAIAnalysis, DocumentEvaluation
     from scraper.models import ScrapeResult
 
 # follow the parser's output structure.
@@ -20,6 +21,7 @@ class PDFDocument(Base):
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     filename: Mapped[str] = mapped_column(Text)
+    identifier: Mapped[str] = mapped_column(Text, nullable=False)
     content: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
@@ -28,12 +30,18 @@ class PDFDocument(Base):
     links: Mapped[list["PDFLink"]] = relationship(
         back_populates="document", cascade="all, delete-orphan", passive_deletes=True
     )
+    ai_analyses: Mapped[list["DocumentAIAnalysis"]] = relationship(
+        back_populates="document", cascade="all, delete-orphan", passive_deletes=True,
+    )
+    evaluations: Mapped[list["DocumentEvaluation"]] = relationship(
+        back_populates="document", cascade="all, delete-orphan", passive_deletes=True,
+    )
 
 
 class PDFLink(Base):
     """Extracted URL that a future scraper job can reference by ID.
 
-    The parser currently identifies reddit, linkedin, and github. Missing links
+    The parser identifies GitHub and LinkedIn hosts and retains other web links. Missing links
     produce no rows. Scraping status and results belong to the scraper feature.
     """
 
@@ -52,9 +60,7 @@ class PDFLink(Base):
     # just for python access to the parent object
     document: Mapped[PDFDocument] = relationship(back_populates="links")
     scrape_result: Mapped["ScrapeResult | None"] = relationship(
-        back_populates="link", cascade="all, delete-orphan", passive_deletes=True,
+        back_populates="link",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )
-
-
-# Register the related models after definitions, allowing either import order.
-from scraper import models as scraper_models

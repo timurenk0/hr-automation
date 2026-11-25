@@ -58,7 +58,7 @@ def test_repository_translates_operations_and_preserves_causes(
     original = error_factory()
     if operation == "create":
         session.flush.side_effect = original
-        argument = PDFDocument(filename="cv.pdf", content="", links=[])
+        argument = PDFDocument(filename="cv.pdf", identifier="cv.pdf", content="", links=[])
     else:
         session.scalars.side_effect = original
         argument = uuid4()

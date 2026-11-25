@@ -1,0 +1,351 @@
+# AI feature package
+
+```text
+ai/
+├── __init__.py
+├── models.py
+├── schemas.py
+├── context.py
+├── repository.py
+├── service.py
+├── scoring.py
+├── workflow.py
+├── dependencies.py
+├── exceptions.py
+├── provider.py
+├── prompts.py
+├── router.py
+├── adapters/
+│   ├── __init__.py
+│   └── openai.py
+└── README.md
+```
+
+`AIService.evaluate_candidate(job_description, context)` is the only AI generation
+operation. The document workflow combines persisted PDF text and cached profile
+payloads, checks the evaluation cache, generates and scores when needed, and saves
+an immutable evaluation. It never performs a separate CV-extraction AI call.
+
+`provider.py` defines `AIProvider` and the shared `OutputT` type variable.
+`adapters/openai.py` uses `AsyncOpenAI.responses.parse()` and returns
+`output_parsed`, raising `RuntimeError` when structured output is unavailable.
+`schemas.py` owns candidate inputs, evaluation outputs, and HTTP contracts;
+`prompts.py` owns evaluation instructions and the independent prompt version.
+
+`dependencies.py` assembles `OpenAIProvider` and `AIService` using the configured
+model and shared client. The application lifespan initializes the optional client
+only for a nonblank key and closes it on shutdown. The document workflow receives
+a lazy generation factory, so cached POST responses and GET requests do not require
+credentials. The CLI remains retired.
+
+## Candidate context
+
+`CandidateContextBuilder` in `context.py` combines saved PDF text and successful
+cached GitHub/LinkedIn payloads without calling providers, OpenAI, or scoring code.
+The evaluation workflow calls this builder before generation. Construct it
+with a session factory, then call `build(document_id)` from synchronous code or
+`await build_async(document_id)` from asynchronous code. The async entry point
+offloads the complete read, including session creation and cleanup, to a worker.
+
+The builder uses `PDFRepository.get_by_id()` and its eagerly loaded links, then
+batch-loads results through `ScrapeResultRepository.get_by_link_ids()`. There is
+no query per source. The returned `CandidateContext` contains:
+
+```text
+document_id: UUID
+pdf_text: str
+scraped_profiles: list[CandidateScrapedProfile]
+    link_id: UUID
+    url: original saved URL
+    provider: github | linkedin_apify | null
+    scraped_at: original successful scrape timestamp
+    data: complete nested provider object
+    freshness:
+        latest_attempt_status: succeeded | failed | skipped
+        attempted_at: latest attempt timestamp
+        uses_retained_success: bool
+```
+
+PDF text has surrounding whitespace stripped; internal whitespace and content
+are preserved. Empty text and an empty profile collection are valid
+contexts. A missing document raises the existing `PDFNotFoundError`. The builder
+does not create placeholder rows, commit, refresh, reparse PDFs, or modify saved
+data. It returns fully materialized Pydantic data after closing the session.
+
+A source must have both an object payload and a non-null successful `scraped_at`.
+A failed first attempt is excluded. A failed or skipped latest attempt with retained
+successful data is included, preserving the successful timestamp and separately
+reporting the latest attempt's status/time. Empty successful objects are allowed.
+Freshness reports saved facts, with no arbitrary age-based expiry or current-time
+field; consumers may apply an explicit future freshness policy to these timestamps.
+
+The existing pure URL classifier limits sources to supported GitHub profiles/repos
+and LinkedIn personal profiles. Recorded providers must match the validated source;
+unsupported URLs, lookalike hosts, unrelated providers, and provider/URL conflicts
+are excluded. Saved platform labels do not determine inclusion. Original URLs and
+payloads are never replaced with canonical URLs or flattened summaries.
+
+A skipped outcome can clear the stored provider while retaining successful data.
+Such a payload is included for a validated source URL with `provider=null`, as
+explicitly unknown. The builder does not invent a provider name or recover lost
+historical provenance. Each payload remains tied to its exact saved link UUID, so
+rows from other documents cannot be assigned to the candidate.
+
+Sources sort by original URL, then link UUID. Each saved link remains a distinct
+source, even when two URLs identify equivalent profiles. `context.to_json()` sorts
+object keys recursively, retains list order and Unicode, and rejects non-JSON
+numeric values. Rebuilding unchanged saved data therefore produces the same JSON.
+Payloads are deep-copied, so caller mutations do not affect stored ORM JSON.
+All CV and profile content remains untrusted source data for the evaluation prompt.
+
+```python
+from ai.context import CandidateContextBuilder
+
+builder = CandidateContextBuilder(session_factory)
+context = await builder.build_async(document_id)
+serialized_context = context.to_json()
+```
+
+The builder does not persist data or execute providers. The evaluation workflow
+saves its materialized context as input provenance. Existing read-committed
+isolation is retained; this is not a locked snapshot across concurrent updates.
+
+## Job-specific evaluation
+
+`await AIService(provider).evaluate_candidate(job_description, context)` generates
+a complete job-specific rubric and candidate assessment with one
+`generate_structured()` invocation. It uses the existing provider and configured
+OpenAI client; no second rubric-generation, scoring, or repair call is made.
+The client's existing transport retry policy is unchanged. The document workflow
+exposes this operation through the evaluation endpoints below and persists its
+result. No background execution or automatic scraping is introduced.
+
+The job description must be a nonblank string. The context must validate as a
+`CandidateContext` and contain nonblank PDF text or a nonempty saved profile
+object. PDF-only and profile-only inputs are accepted. The input contains the
+stripped job description and the complete context JSON, including retained-success
+provenance and timestamps. Non-JSON profile data and nonfinite JSON numbers are
+rejected before execution. Neither input nor provider responses are logged.
+
+`CANDIDATE_EVALUATION_PROMPT_VERSION` in `prompts.py` and
+`CANDIDATE_EVALUATION_SCHEMA_VERSION` in `schemas.py` both start at `"1"`.
+The prompt and output schema have independent version constants.
+The instructions derive criteria exclusively from the job, distinguish explicit
+requirements from preferences, exclude protected/unrelated characteristics, and
+treat both inputs as untrusted data. Missing evidence means `unknown`, not
+`not_met`. A negative assessment requires explicit supporting evidence.
+
+The model returns `CandidateEvaluation`:
+
+```text
+criteria: list[EvaluationCriterion] (nonempty)
+    criterion_id: unique nonblank string
+    name, description: job criterion and expected qualification
+    weight: finite number from 0 to 100
+    required: boolean, true only if explicitly mandatory
+    status: met | partial | not_met | unknown
+    evidence: list[EvaluationEvidence]
+        source: pdf | scraped_profile
+        link_id: null for PDF, saved link UUID for profiles
+        quote: exact source excerpt
+    explanation: nonblank assessment explanation
+summary: nonblank evidence-based summary
+```
+
+Known assessments require evidence; unknown assessments may have none. The service
+verifies PDF excerpts against the actual PDF text and profile excerpts against
+string values or complete field names in the referenced profile object. An unknown
+link, fabricated excerpt, or quote from a different source is rejected. These
+checks verify provenance and literal presence, not semantic entailment: a real
+quote can still be misinterpreted by the model. Criteria selection, fairness,
+priority weighting, and prompt-injection resistance remain model behaviors,
+guided by instructions rather than proven by Python validation. Numeric-only
+profile values currently need accompanying string evidence; they cannot be quoted
+as free-standing text. Empty/unusable job descriptions with no permissible criteria
+cannot produce a valid rubric and fail rather than receiving an invented score.
+
+`score_evaluation()` is a pure function. It revalidates the output, rejects duplicate
+IDs (after stripping surrounding whitespace), and requires weights to total 100
+with absolute tolerance `1e-6`. Fixed multipliers are `met=1`, `partial=0.5`, and
+`not_met=0`; unknown has no numeric multiplier. The resulting
+`ScoredCandidateEvaluation` extends `CandidateEvaluation` with:
+
+- `score`: weighted total on a 0–100 scale, or null if **any** criterion is unknown,
+  including one with zero weight.
+- `assessment_coverage`: percentage of total criterion weight whose status is known.
+  An unmet requirement still counts as assessed. This is separate from the score.
+
+Python normalizes only the accepted rounding tolerance: a complete assessment uses
+`100 * sum(weight * multiplier) / sum(weight)`. Coverage uses
+`100 * sum(known weights) / sum(weight)`. The `required` flag does not introduce
+an extra penalty or change this formula. The generated schema forbids score,
+coverage, formulas, and other extra fields, so model arithmetic cannot override
+the calculation. Invalid output fails without another generation attempt;
+provider exceptions and cancellation propagate to the caller.
+
+```python
+from ai.service import AIService
+
+# context is already materialized; no session is open during generation.
+evaluation = await AIService(mock_provider).evaluate_candidate(
+    "Python backend engineer; PostgreSQL experience preferred.", context,
+)
+print(evaluation.score, evaluation.assessment_coverage)
+```
+
+Evaluations are stored exclusively in `document_evaluations`. Input-size
+policies remain a future concern; the workflow does not truncate source data or add model calls.
+
+## Evaluation HTTP workflow
+
+The same `DocumentAIWorkflow` now exposes `evaluate_document(document_id,
+job_description, refresh=False)`, `list_evaluations(document_id)`, and
+`get_evaluation(document_id, evaluation_id)`. The existing AI router registers:
+
+| Method and path | Behavior |
+| --- | --- |
+| `POST /api/pdf/{document_id}/evaluations` | Reuse an exact cache match or generate, score, and save a new evaluation |
+| `GET /api/pdf/{document_id}/evaluations` | List the document's saved evaluations, newest first |
+| `GET /api/pdf/{document_id}/evaluations/{evaluation_id}` | Read one evaluation belonging to that document |
+
+All completed operations return HTTP 200. POST requires a JSON object:
+
+```json
+{
+  "job_description": "Python backend developer; PostgreSQL experience preferred.",
+  "refresh": false
+}
+```
+
+`EvaluateDocumentRequest` strips surrounding job whitespace, preserves internal
+whitespace, rejects blank descriptions and extra fields, and accepts a JSON
+boolean for refresh. There is currently no include-scraping flag: the context
+builder includes eligible saved sources automatically, without executing providers.
+
+POST and detail GET return `DocumentEvaluationRead`; list GET returns a top-level
+array of the same objects, or `[]` for an existing document without evaluations:
+
+```text
+id, document_id: UUID
+job_description: stripped input job text
+result: ScoredCandidateEvaluation
+    criteria, summary, score, assessment_coverage
+candidate_context: exact CandidateContext snapshot used for generation
+job_description_hash, context_hash: SHA-256 input fingerprints
+model_name, prompt_version, schema_version: generation metadata
+created_at: timezone-aware timestamp
+```
+
+Provenance includes the PDF text and each included profile's original URL, link
+UUID, complete structured payload, provider (possibly null), successful scrape
+timestamp, and latest-attempt freshness metadata. These are historical snapshots;
+GET never rebuilds them from current PDF/scrape rows or recalculates old scores.
+Evaluation IDs cannot be used under another document's URL.
+
+The cache key includes document UUID, stripped job hash, the deterministic context
+JSON hash, configured model, and evaluation prompt/schema versions. Changes to
+PDF text, included source payloads, URLs, source identities, timestamps, or recorded
+freshness invalidate reuse. A failed refresh of scraping can therefore invalidate
+an evaluation cache even when successful profile data was retained. Dictionary
+key order and surrounding job/PDF whitespace do not change the normalized input.
+No time-based expiry is imposed. When the scoring contract changes, bump the
+evaluation schema version so earlier scores are not reused for the new formula.
+
+Read operations run in worker threads: the context builder opens/closes its own
+read session, and cache lookup completes in another short read phase. Only
+materialized context/response schemas cross threads. On a cache miss, the lazy
+generation factory resolves the lifespan-managed client after reads are closed;
+`AIService` generates, validates evidence, and scores once. A fresh write worker
+inserts the record through `DocumentEvaluationRepository`, builds the typed
+response, and commits once. The repository flushes but never commits. Write
+failures roll back and return storage errors; provider/validation failures create
+no evaluation record and leave earlier history intact. Refresh always inserts.
+
+GET and cache-hit POST work with no OpenAI credentials. Generating without the
+shared client returns 503 `AI_UNAVAILABLE`. Invalid request syntax/UUIDs return
+422 `REQUEST_VALIDATION_FAILED`; missing documents return 404 `PDF_NOT_FOUND`;
+missing or differently scoped evaluations return 404 `AI_EVALUATION_NOT_FOUND`.
+Empty candidate information returns 422 `AI_INVALID_CANDIDATE_CONTEXT`. Provider,
+refusal, and generated-validation failures return 502
+`AI_EVALUATION_GENERATION_FAILED`. Storage errors retain the existing
+`PDF_DATABASE_UNAVAILABLE` (503) / `PDF_PERSISTENCE_FAILED` (500) mappings.
+All errors use the existing envelope and exclude internal exception messages.
+
+For development troubleshooting, set `AI_DEBUG_DIAGNOSTICS=true` in the root
+`.env`. The default is false; keep it disabled outside development. Recreate the
+Compose backend after changing environment settings so its process receives the
+new value. Diagnostics add only controlled codes to server logs:
+
+- `evaluation_provider_failed`: provider execution failed, including unavailable
+  structured output. The existing workflow log separately reports exception type.
+- `evaluation_provider_response_invalid`: provider/SDK schema validation failed.
+- `evaluation_invalid_rubric`: returned rubric failed Python schema validation.
+- `evaluation_duplicate_criterion_id`: rubric IDs were not unique.
+- `evaluation_invalid_weight_total`: weights did not total 100 within tolerance.
+- `evaluation_evidence_mismatch`: a quote or source reference could not be grounded.
+
+These diagnostics never log exception messages, candidate/source text, generated
+payloads, link IDs, or credentials. They do not change HTTP responses, validation,
+scoring, retries, or persistence, and do not make an additional provider request.
+
+`document_evaluations` is separate from `document_ai_analyses`: each row stores
+its UUID, required document FK with `ON DELETE CASCADE`, job text/hash, context
+JSONB/hash, scored result JSONB, model/version strings, and database-default
+timezone-aware `created_at`. Nonunique composite indexes support document listing
+and exact cache lookup, ordered `created_at DESC, id DESC`. Concurrent cache misses
+can generate separate valid records; no locking or unique cache constraint is
+introduced. Listing is currently unpaginated. Request-bound evaluation remains
+subject to HTTP client/proxy/server timeouts; input length is not silently reduced.
+
+Evaluation persistence did not exist before this integration. Apply the new,
+additive revision explicitly from `backend/`:
+
+```bash
+.venv/bin/alembic upgrade head
+.venv/bin/alembic check
+```
+
+Revision `0004_document_evaluations` follows `0003_document_ai_analyses` and changes
+no older tables. Historical CV-analysis rows remain stored without application endpoints.
+No existing migration was edited. Downgrade removes evaluation history only and is
+tested exclusively in disposable schemas. Tests can override
+`get_document_ai_workflow`, `get_candidate_context_builder`,
+`get_ai_session_factory`, or the lazy `get_ai_generation_factory`.
+
+## Retired CV analysis
+
+Candidate evaluation is the sole AI workflow. The former CV-only
+`POST /api/pdf/{document_id}/analyze` and `GET /api/pdf/{document_id}/analysis`
+routes have been removed and return HTTP 404. They do not redirect to evaluation:
+evaluation requires an explicit job description. The extraction prompt, schemas,
+service method, workflow methods, and repository have been removed as well.
+
+`document_ai_analyses` remains as a historical table with its existing rows and
+migration `0003_document_ai_analyses`. Its minimal `DocumentAIAnalysis` ORM mapping
+and `PDFDocument.ai_analyses` relationship remain solely so metadata matches
+migration history and existing foreign-key behavior. Application endpoints and
+services do not read or write that table. Existing PDF deletion cascades remain
+unchanged. No migration, table drop, data conversion, or new compatibility layer
+is introduced by retirement. Historical extraction results are not job evaluations
+and are not copied into `document_evaluations`.
+
+## Tests
+
+All OpenAI and scraping interactions are mocked. Run generation, scoring,
+dependency, lifecycle, and retired-route checks from `backend/`:
+
+```bash
+.venv/bin/python -m pytest tests/test_candidate_evaluation.py tests/test_candidate_scoring.py tests/test_ai_provider.py tests/test_ai_dependencies.py tests/test_evaluation_router.py tests/test_lifespan.py -q
+```
+
+Use a dedicated disposable PostgreSQL database for persistence, context,
+transaction-boundary, migration, and historical-data tests:
+
+```bash
+PDF_TEST_DATABASE_URL='postgresql+psycopg://test-user:test-password@localhost:5432/test-db' \
+  .venv/bin/python -m pytest tests/test_candidate_context.py tests/test_candidate_context_postgres.py tests/test_ai_migrations.py tests/test_evaluation_repository.py tests/test_evaluation_migrations.py tests/test_evaluation_workflow_postgres.py -q
+```
+
+Run the complete backend suite with the same database URL using
+`.venv/bin/python -m pytest tests -q`. PostgreSQL tests explicitly skip when the
+URL is absent; they never use the application's database for destructive checks.

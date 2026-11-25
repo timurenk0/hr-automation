@@ -30,7 +30,7 @@ def context(monkeypatch):
     from pdf.service import PDFService
 
     response = PDFDocumentRead(
-        id=uuid4(), filename="cv.pdf", content="Developer",
+        id=uuid4(), filename="cv.pdf", identifier="cv.pdf", content="Developer",
         created_at=datetime.now(timezone.utc),
         links=[PDFLinkRead(
             id=uuid4(),
@@ -137,7 +137,7 @@ def test_read_is_bounded_and_reported_size_is_ignored(
     from pdf.router import MAX_UPLOAD_BYTES, upload_pdf
 
     class TrackedStream(BytesIO):
-        def read(self, size=-1):
+        def read(self, size: int | None = -1):
             self.requested_size = size
 
             return super().read(size)
@@ -305,6 +305,8 @@ def test_registration_and_health(context):
     assert set(context.app.openapi()["paths"]) >= {
         "/api/upload-pdf", "/api/pdf", "/api/pdf/{document_id}", "/api/health",
     }
+    assert "/api/pdf-parsed" not in context.app.openapi()["paths"]
+    assert context.client.get("/api/pdf-parsed").status_code == 404
 
 
 def test_real_dependency_chain_uses_injected_session(context, monkeypatch):
@@ -332,21 +334,21 @@ def test_real_dependency_chain_uses_injected_session(context, monkeypatch):
 
 
 @pytest.fixture
-def persisted_context(context, monkeypatch, tmp_path):
+def persisted_context(context, tmp_path, request):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import Session
 
     from core.database import Base, get_db
     from pdf.dependencies import get_pdf_service
-    from utility import temp_links_storage
 
-    engine = create_engine(
-        f"sqlite:///{tmp_path / 'uploads.db'}",
-        connect_args={"check_same_thread": False},
-    )
-    Base.metadata.create_all(engine)
-    legacy = {"legacy-id": {"filename": "legacy.pdf", "links": []}}
-    monkeypatch.setattr(temp_links_storage, "storage", legacy)
+    if getattr(request, "param", "sqlite") == "postgres":
+        engine = request.getfixturevalue("migrated_postgres_engine")
+    else:
+        engine = create_engine(
+            f"sqlite:///{tmp_path / 'uploads.db'}",
+            connect_args={"check_same_thread": False},
+        )
+        Base.metadata.create_all(engine)
 
     def get_test_db():
         with Session(engine, autoflush=False) as session:
@@ -369,7 +371,6 @@ def test_upload_parses_once_and_returns_persisted_ids(persisted_context, make_pd
     from pdf.parser import PDFParser
 
     context, engine = persisted_context
-    legacy = context.client.get("/api/pdf-parsed").json()
     urls = ("HTTPS://GitHub.COM/Alice", "https://github.com/Alice",
             "https://www.linkedin.com/in/alice")
 
@@ -386,7 +387,7 @@ def test_upload_parses_once_and_returns_persisted_ids(persisted_context, make_pd
     parser.assert_called_once()
     parse.assert_called_once()
     payload = response.json()
-    assert set(payload) == {"id", "filename", "content", "created_at", "links"}
+    assert set(payload) == {"id", "filename", "identifier", "content", "created_at", "links"}
     assert [(link["platform"], link["url"]) for link in payload["links"]] == [
         ("github", urls[0]), ("linkedin", urls[2]),
     ]
@@ -404,11 +405,102 @@ def test_upload_parses_once_and_returns_persisted_ids(persisted_context, make_pd
         assert all(link.document_id == document.id for link in links)
 
     assert context.client.get(f"/api/pdf/{payload['id']}").json() == payload
-    assert context.client.get("/api/pdf-parsed").json() == legacy
     assert context.uploads and all(upload.file.closed for upload in context.uploads)
 
 
-def test_list_returns_database_summaries_and_ignores_legacy_storage(
+@pytest.mark.parametrize("persisted_context", ["sqlite", "postgres"], indirect=True)
+def test_upload_preserves_distinct_hosts_and_persists_other_platforms(
+    persisted_context, make_pdf,
+):
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+
+    from pdf.models import PDFLink
+    from scraper.models import ScrapeResult
+
+    context, engine = persisted_context
+    urls = [
+        "https://example.com/alice", "https://example.org/alice",
+        "https://github.com/alice", "https://github.com.evil.org/alice",
+        "https://www.linkedin.com/in/alice", "https://docs.python.org/alice",
+        "https://fakegithub.com/alice", "http://localhost/alice",
+        "http://127.0.0.1/alice", "https://[2001:db8::1]/alice",
+        "https://b\u00fccher.example/alice", "https://github.com/topics/python",
+    ]
+    expected = [
+        (url, "github" if index in {2, 11} else "linkedin" if index == 4 else "other")
+        for index, url in enumerate(urls)
+    ]
+    with (
+        patch("scraper.adapters.github_scraper.GithubScraper.execute",
+              side_effect=AssertionError("Upload must not scrape GitHub")) as github,
+        patch("scraper.adapters.apify.harvestapi_linkedin_scraper.HarvestApiLinkedInScraper.execute",
+              side_effect=AssertionError("Upload must not scrape LinkedIn")) as linkedin,
+    ):
+        response = context.client.post(
+            "/api/upload-pdf",
+            files={"pdf": ("mixed.pdf", make_pdf(urls=[*urls, urls[0]]), "application/pdf")},
+        )
+
+    assert response.status_code == 201
+    document = response.json()
+    assert [(link["url"], link["platform"]) for link in document["links"]] == expected
+    assert len({link["id"] for link in document["links"]}) == len(urls)
+    with Session(engine) as session:
+        saved = list(session.scalars(select(PDFLink)))
+        assert {(link.url, link.platform) for link in saved} == set(expected)
+        assert all(isinstance(link.platform, str) and link.platform for link in saved)
+        assert {str(link.id) for link in saved} == {link["id"] for link in document["links"]}
+        assert list(session.scalars(select(ScrapeResult))) == []
+
+    fetched = context.client.get(f"/api/pdf/{document['id']}")
+    assert fetched.status_code == 200
+    assert fetched.json() == document
+    github.assert_not_called()
+    linkedin.assert_not_called()
+
+
+@pytest.mark.parametrize("persisted_context", ["sqlite", "postgres"], indirect=True)
+def test_upload_persists_host_aliases_without_losing_scraper_eligible_links(
+    persisted_context, make_pdf,
+):
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+
+    from pdf.models import PDFLink
+    from scraper.url_classifier import classify_url
+
+    context, engine = persisted_context
+    urls = [
+        "https://www.github.com/alice", "https://github.com/alice",
+        "https://github.com./bob", "https://github.com/bob",
+        "https://linkedin.com/in/alice", "https://www.linkedin.com/in/alice",
+        "https://example.com/alice", "https://www.example.com/alice",
+        "https://github.com:/charlie", "https://github.com/charlie",
+        "https://ｇｉｔｈｕｂ.com/alice", "https://github.com/alice?ref=\\other",
+    ]
+    expected = [urls[index] for index in (0, 3, 4, 6, 7, 9)]
+
+    response = context.client.post(
+        "/api/upload-pdf",
+        files={"pdf": ("aliases.pdf", make_pdf(urls=urls), "application/pdf")},
+    )
+
+    assert response.status_code == 201
+    document = response.json()
+    assert [link["url"] for link in document["links"]] == expected
+    assert [classify_url(link["url"]) is not None for link in document["links"]] == [
+        True, True, True, False, False, True,
+    ]
+    with Session(engine) as session:
+        saved = list(session.scalars(select(PDFLink)))
+        assert {link.url for link in saved} == set(expected)
+        assert {str(link.id) for link in saved} == {link["id"] for link in document["links"]}
+
+    assert context.client.get(f"/api/pdf/{document['id']}").json() == document
+
+
+def test_list_returns_persisted_summaries_without_reparsing(
     persisted_context, make_pdf, monkeypatch,
 ):
     from pdf.schemas import PDFDocumentSummary
@@ -431,9 +523,6 @@ def test_list_returns_database_summaries_and_ignores_legacy_storage(
     assert response.json() == [expected]
     assert context.client.get("/api/pdf").json() == [expected]
     assert PDFDocumentSummary.model_validate(expected).id == UUID(saved["id"])
-    assert context.client.get("/api/pdf-parsed").json() == {
-        "legacy-id": {"filename": "legacy.pdf", "links": []},
-    }
 
 
 def test_list_openapi_uses_dedicated_schema_without_content(context):
@@ -445,8 +534,40 @@ def test_list_openapi_uses_dedicated_schema_without_content(context):
     assert response_schema["type"] == "array"
     assert response_schema["items"]["$ref"].endswith("/PDFDocumentSummary")
     assert set(schema["components"]["schemas"]["PDFDocumentSummary"]["properties"]) == {
-        "id", "filename", "created_at", "links",
+        "id", "filename", "identifier", "created_at", "links",
     }
+
+
+@pytest.mark.parametrize("heading_size, second_size, expected", [
+    (24, 12, "Zoë — Application"),
+    (12, 12, "original file.pdf"),
+    (24, 24, "original file.pdf"),
+])
+def test_identifier_upload_storage_list_detail_consistency(
+    persisted_context, make_heading_pdf, monkeypatch, heading_size, second_size, expected,
+):
+    from sqlalchemy.orm import Session
+    from pdf.models import PDFDocument
+
+    context, engine = persisted_context
+    data = make_heading_pdf([[('Zoë — Application', 30, 750, heading_size),
+                              ('Other heading', 30, 700, second_size), ('Body', 30, 500, 12)]])
+    response = context.client.post('/api/upload-pdf', files={
+        'pdf': ('original file.pdf', data, 'application/pdf'),
+    })
+    assert response.status_code == 201
+    saved = response.json()
+    assert saved['identifier'] == expected
+    assert saved['filename'] == 'original file.pdf'
+    with Session(engine) as session:
+        document = session.get(PDFDocument, UUID(saved['id']))
+        assert document is not None and document.identifier == expected
+        assert document.filename == saved['filename']
+
+    monkeypatch.setattr('pdf.service.PDFParser', Mock(side_effect=AssertionError('Reads must not reparse')))
+    summary = {key: value for key, value in saved.items() if key != 'content'}
+    assert context.client.get('/api/pdf').json() == [summary]
+    assert context.client.get(f"/api/pdf/{saved['id']}").json() == saved
 
 
 @pytest.mark.parametrize("failure_point, expected_status, expected_code", [
@@ -454,7 +575,7 @@ def test_list_openapi_uses_dedicated_schema_without_content(context):
     ("commit", 500, "PDF_PERSISTENCE_FAILED"),
     ("unavailable", 503, "PDF_DATABASE_UNAVAILABLE"),
 ])
-def test_upload_database_failure_leaves_no_temporary_or_partial_document(
+def test_upload_database_failure_rolls_back_document_and_links(
     persisted_context, make_pdf, monkeypatch,
     failure_point, expected_status, expected_code,
 ):
@@ -465,7 +586,6 @@ def test_upload_database_failure_leaves_no_temporary_or_partial_document(
     from pdf.models import PDFDocument, PDFLink
 
     context, engine = persisted_context
-    legacy = context.client.get("/api/pdf-parsed").json()
     failure_type = OperationalError if failure_point == "unavailable" else IntegrityError
     failure = failure_type("INSERT", {}, Exception("private database error"))
 
@@ -490,7 +610,6 @@ def test_upload_database_failure_leaves_no_temporary_or_partial_document(
     assert response.json()["error"]["code"] == expected_code
     assert response.json()["error"]["details"] == []
     assert "private database error" not in response.text
-    assert context.client.get("/api/pdf-parsed").json() == legacy
 
     with Session(engine) as session:
         for model in (PDFDocument, PDFLink):

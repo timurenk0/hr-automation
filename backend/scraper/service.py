@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import json
 from uuid import UUID
 
+from anyio.to_thread import run_sync
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -136,7 +137,7 @@ class ScrapeDocumentService:
     ) -> ScrapeDocumentResponse:
         # Finish document/selection validation and detach saved state before any
         # network call. No read session survives the return from _read.
-        snapshots = self._read(document_id, link_ids)
+        snapshots = await run_sync(self._read, document_id, link_ids)
         # None marks an unsupported link that must be persisted as skipped.
         # Cache hits are absent from changes, so they are never rewritten.
         changes: dict[UUID, ProviderOutcome | None] = {}
@@ -182,12 +183,12 @@ class ScrapeDocumentService:
                 document_id=document_id, results=[snapshot.result for snapshot in snapshots],
             )
 
-        return self._persist(document_id, snapshots, changes)
+        return await run_sync(self._persist, document_id, snapshots, changes)
 
     # Read every link's persisted state for a document without provider execution
     # or placeholder writes for links that have never been scraped.
     async def get_document_results(self, document_id: UUID) -> ScrapeDocumentResponse:
-        snapshots = self._read(document_id, None)
+        snapshots = await run_sync(self._read, document_id, None)
 
         return ScrapeDocumentResponse(
             document_id=document_id, results=[snapshot.result for snapshot in snapshots],

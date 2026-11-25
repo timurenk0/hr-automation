@@ -32,7 +32,7 @@ def test_create_flushes_document_and_links_but_allows_rollback(session):
 
     repository = PDFRepository(session)
     document = PDFDocument(
-        filename="cv.pdf", content="Developer",
+        filename="cv.pdf", identifier="cv.pdf", content="Developer",
         links=[PDFLink(platform="github", url="https://github.com/example")],
     )
 
@@ -56,7 +56,7 @@ def test_read_loads_nested_links_for_serialization_after_session_closes(session)
 
     repository = PDFRepository(session)
     document = repository.create(PDFDocument(
-        filename="cv.pdf", content="Developer",
+        filename="cv.pdf", identifier="cv.pdf", content="Developer",
         links=[PDFLink(platform="github", url="https://github.com/example")],
     ))
     document_id = document.id
@@ -78,19 +78,20 @@ def test_link_queries_are_scoped_to_the_document(session):
 
     repository = PDFRepository(session)
     first = repository.create(PDFDocument(
-        filename="first.pdf", content="",
+        filename="first.pdf", identifier="first.pdf", content="",
         links=[PDFLink(platform="github", url="https://github.com/first")],
     ))
     repository.create(PDFDocument(
-        filename="second.pdf", content="",
+        filename="second.pdf", identifier="second.pdf", content="",
         links=[PDFLink(platform="github", url="https://github.com/second")],
     ))
-    empty = repository.create(PDFDocument(filename="empty.pdf", content="", links=[]))
+    empty = repository.create(PDFDocument(filename="empty.pdf", identifier="empty.pdf", content="", links=[]))
 
     links = repository.get_links_by_document_id(first.id)
 
     assert [link.url for link in links] == ["https://github.com/first"]
-    assert repository.get_by_id(empty.id).links == []
+    empty_document = repository.get_by_id(empty.id)
+    assert empty_document is not None and empty_document.links == []
     assert repository.get_links_by_document_id(empty.id) == []
     assert repository.get_by_id(uuid4()) is None
     assert repository.get_links_by_document_id(uuid4()) == []
@@ -102,7 +103,7 @@ def test_duplicate_link_failure_can_be_rolled_back_by_the_caller(session):
 
     repository = PDFRepository(session)
     document = PDFDocument(
-        filename="cv.pdf", content="",
+        filename="cv.pdf", identifier="cv.pdf", content="",
         links=[
             PDFLink(platform="github", url="https://github.com/example"),
             PDFLink(platform="github", url="https://github.com/example"),
@@ -132,7 +133,7 @@ def test_list_orders_documents_loads_links_in_batches_and_omits_text(session):
     now = datetime.now(timezone.utc)
     for number in range(1, 5):
         session.add(PDFDocument(
-            id=UUID(int=number), filename=f"cv-{number}.pdf", content="private text",
+            id=UUID(int=number), filename=f"cv-{number}.pdf", identifier=f"cv-{number}.pdf", content="private text",
             created_at=now if number < 4 else now - timedelta(days=1),
             links=[] if number == 2 else [
                 PDFLink(platform="github", url=f"https://github.com/user{number}")
@@ -156,6 +157,7 @@ def test_list_orders_documents_loads_links_in_batches_and_omits_text(session):
         event.remove(engine, "before_cursor_execute", record_query)
 
     assert [document.id.int for document in summaries] == [3, 2, 1, 4]
+    assert [document.identifier for document in summaries] == ["cv-3.pdf", "cv-2.pdf", "cv-1.pdf", "cv-4.pdf"]
     assert summaries[1].links == []
     assert summaries[0].links[0].platform == "github"
     assert len(statements) == 2

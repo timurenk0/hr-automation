@@ -99,7 +99,6 @@ def result_count(context):
 def test_upload_scrape_saved_get_fresh_service_cache_and_refresh_end_to_end(context, make_pdf, monkeypatch):
     urls = ["https://github.com/alice", "https://github.com/alice/project",
             "https://linkedin.com/in/bob", "https://linkedin.com/in/charlie", "https://example.com/profile"]
-    legacy = context.client.get("/api/pdf-parsed").json()
     upload = context.client.post(
         "/api/upload-pdf", files={"pdf": ("cv.pdf", make_pdf(urls=urls), "application/pdf")},
     )
@@ -113,7 +112,7 @@ def test_upload_scrape_saved_get_fresh_service_cache_and_refresh_end_to_end(cont
     url = f"/api/pdf/{document_id}/scrape"
     before = len(context.sessions)
 
-    response = context.client.post(url, json={"link_ids": None})
+    response = context.client.post(url, json={"link_ids": "all"})
 
     assert response.status_code == 200
     first = response.json()
@@ -125,7 +124,12 @@ def test_upload_scrape_saved_get_fresh_service_cache_and_refresh_end_to_end(cont
     assert by_id[str(ids[urls[4]])]["supported"] is False
     context.github.execute.assert_awaited_once()
     context.linkedin.execute.assert_awaited_once()
-    assert len(context.linkedin.execute.await_args.args[0]) == 2
+    assert {target.link_id for target in context.github.execute.await_args.args[0]} == {
+        ids[urls[0]], ids[urls[1]],
+    }
+    assert {target.link_id for target in context.linkedin.execute.await_args.args[0]} == {
+        ids[urls[2]], ids[urls[3]],
+    }
     assert len(context.sessions) - before == 2
     context.sessions[-2].commit.assert_not_called()
     context.sessions[-1].commit.assert_called_once()
@@ -183,7 +187,98 @@ def test_upload_scrape_saved_get_fresh_service_cache_and_refresh_end_to_end(cont
     listing = context.client.get("/api/pdf")
     assert listing.status_code == 200
     assert listing.json() == [{key: value for key, value in document.items() if key != "content"}]
-    assert context.client.get("/api/pdf-parsed").json() == legacy
+
+
+def test_all_reuses_cached_links_batches_pending_targets_and_refreshes_all(context):
+    from datetime import datetime, timezone
+    from pdf.models import PDFDocument, PDFLink
+
+    with Session(context.engine) as session:
+        links = [PDFLink(platform=platform, url=url) for platform, url in [
+            ("github", "https://github.com/alice"),
+            ("github", "https://github.com/alice/project"),
+            ("linkedin", "https://linkedin.com/in/bob"),
+            ("linkedin", "https://linkedin.com/in/charlie"),
+        ]]
+        document = PDFDocument(filename="cached.pdf", identifier="cached.pdf", content="Python developer", links=links)
+        session.add(document)
+        session.flush()
+        document_id = document.id
+        github_cached, github_pending, linkedin_cached, linkedin_pending = [link.id for link in links]
+        for link_id, provider in [(github_cached, "github"), (linkedin_cached, "linkedin_apify")]:
+            ScrapeResultRepository(session).upsert_result(
+                link_id, provider=provider, status="succeeded",
+                data={} if provider == "linkedin_apify" else {"previous": str(link_id)},
+                attempted_at=datetime(2026, 10, 30, tzinfo=timezone.utc),
+            )
+        ScrapeResultRepository(session).upsert_result(
+            github_cached, provider="github", status="failed", error_code="PROVIDER_TIMEOUT",
+            attempted_at=datetime(2026, 10, 31, tzinfo=timezone.utc),
+        )
+        session.commit()
+
+    url = f"/api/pdf/{document_id}/scrape"
+    previous = {row["link_id"]: row for row in context.client.get(url).json()["results"]}
+    before = len(context.sessions)
+    first = context.client.post(url, json={"link_ids": "all"})
+
+    assert first.status_code == 200
+    results = {row["link_id"]: row for row in first.json()["results"]}
+    assert len(results) == 4
+    for link_id in [github_cached, linkedin_cached]:
+        assert results[str(link_id)] == previous[str(link_id)]
+    assert results[str(github_cached)]["status"] == "failed"
+    assert results[str(github_cached)]["error"]["code"] == "PROVIDER_TIMEOUT"
+    assert results[str(linkedin_cached)]["data"] == {}
+    context.github.execute.assert_awaited_once()
+    context.linkedin.execute.assert_awaited_once()
+    assert [target.link_id for target in context.github.execute.await_args.args[0]] == [github_pending]
+    assert [target.link_id for target in context.linkedin.execute.await_args.args[0]] == [linkedin_pending]
+    assert len(context.sessions) - before == 2
+    context.sessions[-2].commit.assert_not_called()
+    context.sessions[-1].commit.assert_called_once()
+
+    # Once every supported link is cached, explicit "all" needs only a read phase.
+    statements = []
+    def record(conn, cursor, statement, parameters, execution_context, many):
+        statements.append(statement)
+
+    before = len(context.sessions)
+    event.listen(context.engine, "before_cursor_execute", record)
+    try:
+        cached = context.client.post(url, json={"link_ids": "all"})
+    finally:
+        event.remove(context.engine, "before_cursor_execute", record)
+
+    assert cached.status_code == 200 and cached.json() == first.json()
+    assert statements and all(statement.lstrip().upper().startswith("SELECT") for statement in statements)
+    assert len(context.sessions) - before == 1
+    context.sessions[-1].commit.assert_not_called()
+    context.github.execute.assert_awaited_once()
+    context.linkedin.execute.assert_awaited_once()
+
+    context.headline = "Updated headline"
+    context.github_data = {"profile": {"updated": True}}
+    before = len(context.sessions)
+    refreshed = context.client.post(url, json={"link_ids": "all", "refresh": True})
+
+    assert refreshed.status_code == 200
+    updated = {row["link_id"]: row for row in refreshed.json()["results"]}
+    assert updated[str(github_cached)]["data"] == context.github_data
+    assert updated[str(linkedin_cached)]["data"]["headline"] == context.headline
+    for link_id in [github_cached, linkedin_cached]:
+        assert updated[str(link_id)]["attempted_at"] != previous[str(link_id)]["attempted_at"]
+    assert context.github.execute.await_count == context.linkedin.execute.await_count == 2
+    assert {target.link_id for target in context.github.execute.await_args.args[0]} == {
+        github_cached, github_pending,
+    }
+    assert {target.link_id for target in context.linkedin.execute.await_args.args[0]} == {
+        linkedin_cached, linkedin_pending,
+    }
+    assert len(context.sessions) - before == 2
+    context.sessions[-2].commit.assert_not_called()
+    context.sessions[-1].commit.assert_called_once()
+    assert result_count(context) == 4
 
 
 def test_get_is_strictly_read_only_and_returns_all_never_scraped_links(context, saved_pdf, monkeypatch):
@@ -215,10 +310,19 @@ def test_get_is_strictly_read_only_and_returns_all_never_scraped_links(context, 
     context.sessions[0].commit.assert_not_called()
 
 
-@pytest.mark.parametrize("selection, code", [("empty", "REQUEST_VALIDATION_FAILED"),
-                                           ("unknown", "INVALID_LINK_SELECTION"),
-                                           ("foreign", "INVALID_LINK_SELECTION")])
-def test_invalid_selection_leaves_saved_data_unchanged(context, saved_pdf, selection, code):
+@pytest.mark.parametrize("selection, code", [
+    ("missing", "REQUEST_VALIDATION_FAILED"), ("null", "REQUEST_VALIDATION_FAILED"),
+    ("empty", "REQUEST_VALIDATION_FAILED"), ("mixed", "REQUEST_VALIDATION_FAILED"),
+    ("extra_field", "REQUEST_VALIDATION_FAILED"),
+    ("bad_literal", "REQUEST_VALIDATION_FAILED"),
+    ("string_refresh", "REQUEST_VALIDATION_FAILED"),
+    ("numeric_refresh", "REQUEST_VALIDATION_FAILED"),
+    ("unknown", "INVALID_LINK_SELECTION"), ("foreign", "INVALID_LINK_SELECTION"),
+])
+@pytest.mark.parametrize("refresh", [False, True])
+def test_invalid_selection_leaves_saved_data_unchanged(
+    context, saved_pdf, monkeypatch, selection, code, refresh,
+):
     with Session(context.engine) as session:
         ScrapeResultRepository(session).upsert_result(
             saved_pdf.link_ids[0], provider="github", status="succeeded", data={"saved": True},
@@ -229,21 +333,52 @@ def test_invalid_selection_leaves_saved_data_unchanged(context, saved_pdf, selec
         from pdf.models import PDFDocument, PDFLink
 
         with Session(context.engine) as session:
-            session.add(PDFDocument(filename="other.pdf", content="", links=[
+            session.add(PDFDocument(filename="other.pdf", identifier="other.pdf", content="", links=[
                 PDFLink(id=identity, platform="github", url="https://github.com/other"),
             ]))
             session.commit()
-    chosen = [] if selection == "empty" else [str(saved_pdf.link_ids[0]), str(identity)]
+    body = {"link_ids": [str(saved_pdf.link_ids[0]), str(identity)], "refresh": refresh}
+    if selection == "missing":
+        body = {"refresh": refresh}
+    elif selection == "null":
+        body = {"link_ids": None, "refresh": refresh}
+    elif selection == "empty":
+        body = {"link_ids": [], "refresh": refresh}
+    elif selection == "mixed":
+        body = {"link_ids": [str(saved_pdf.link_ids[0]), "all"], "refresh": refresh}
+    elif selection == "extra_field":
+        body = {"link_ids": "all", "refresh": refresh, "extra": True}
+    elif selection == "bad_literal":
+        body = {"link_ids": "ALL", "refresh": refresh}
+    elif selection == "string_refresh":
+        body = {"link_ids": "all", "refresh": "true" if refresh else "false"}
+    elif selection == "numeric_refresh":
+        body = {"link_ids": "all", "refresh": int(refresh)}
 
-    response = context.client.post(f"/api/pdf/{saved_pdf.document_id}/scrape", json={"link_ids": chosen})
+    with Session(context.engine) as session:
+        previous = session.execute(sa.select(ScrapeResult.__table__)).all()
+    upsert = Mock(side_effect=AssertionError("Invalid selection must not reach persistence"))
+    monkeypatch.setattr(ScrapeResultRepository, "upsert_result", upsert)
+    statements = []
+    def record(conn, cursor, statement, parameters, execution_context, many):
+        statements.append(statement)
+
+    event.listen(context.engine, "before_cursor_execute", record)
+    try:
+        response = context.client.post(f"/api/pdf/{saved_pdf.document_id}/scrape", json=body)
+    finally:
+        event.remove(context.engine, "before_cursor_execute", record)
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == code
     assert result_count(context) == 1
     with Session(context.engine) as session:
-        row = session.get(ScrapeResult, saved_pdf.link_ids[0])
-        assert row is not None
-        assert row.data == {"saved": True}
+        assert session.execute(sa.select(ScrapeResult.__table__)).all() == previous
+    assert all(statement.lstrip().upper().startswith("SELECT") for statement in statements)
+    upsert.assert_not_called()
+    for session in context.sessions:
+        session.commit.assert_not_called()
+        assert not session.in_transaction()
     context.github.execute.assert_not_awaited()
     context.linkedin.execute.assert_not_awaited()
 
@@ -253,18 +388,18 @@ def test_missing_and_empty_documents(context, method):
     from pdf.models import PDFDocument
 
     missing_url = f"/api/pdf/{uuid4()}/scrape"
-    missing = context.client.post(missing_url, json={}) if method == "post" else context.client.get(missing_url)
+    missing = context.client.post(missing_url, json={"link_ids": "all"}) if method == "post" else context.client.get(missing_url)
     assert missing.status_code == 404
     assert missing.json()["error"]["code"] == "PDF_NOT_FOUND"
 
     with Session(context.engine) as session:
-        empty = PDFDocument(filename="empty.pdf", content="", links=[])
+        empty = PDFDocument(filename="empty.pdf", identifier="empty.pdf", content="", links=[])
         session.add(empty)
         session.flush()
         identity = empty.id
         session.commit()
     url = f"/api/pdf/{identity}/scrape"
-    response = context.client.post(url, json={}) if method == "post" else context.client.get(url)
+    response = context.client.post(url, json={"link_ids": "all"}) if method == "post" else context.client.get(url)
 
     assert response.status_code == 200
     assert response.json() == {"document_id": str(identity), "results": []}
@@ -295,7 +430,7 @@ def test_database_failure_returns_controlled_error_and_rolls_back(context, saved
 
         monkeypatch.setattr(Session, "commit", fail_commit)
     try:
-        response = context.client.post(f"/api/pdf/{saved_pdf.document_id}/scrape", json={})
+        response = context.client.post(f"/api/pdf/{saved_pdf.document_id}/scrape", json={"link_ids": "all"})
     finally:
         if point == "upsert":
             event.remove(context.engine, "before_cursor_execute", fail_second_write)
@@ -320,7 +455,7 @@ def test_missing_apify_token_does_not_prevent_github_or_pdf_operations(context, 
     sdk = Mock(side_effect=AssertionError("Missing credentials must not create SDK client"))
     monkeypatch.setattr(apify_actor_runner, "ApifyClientAsync", sdk)
 
-    response = context.client.post(f"/api/pdf/{saved_pdf.document_id}/scrape", json={})
+    response = context.client.post(f"/api/pdf/{saved_pdf.document_id}/scrape", json={"link_ids": "all"})
 
     assert response.status_code == 200
     results = {row["link_id"]: row for row in response.json()["results"]}

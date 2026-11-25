@@ -157,12 +157,12 @@ errors produce safe diagnostics containing the exception class and function/line
 frames, without messages, locals, source lines, request payloads, or secrets.
 Converting codes to response messages remains an application-layer concern.
 
-The unused `LinkScraperService`/`ScraperContext` grouping prototype was retired:
-it selected by platform label, had a fallback, and paired records positionally.
-The legacy adapter `.scrape(urls)` methods remain available, but callers needing
-link association must use `.execute(targets)`. `ScrapeDocumentService` now
+`ScrapeProvider.execute(targets)` is the application-facing interface. The unused
+`Scraper` protocol and the old `retrieval/` prototype have been removed. The
+adapters' `.scrape(urls)` methods remain part of the active implementation:
+both adapters call them from `.execute(targets)`. `ScrapeDocumentService`
 coordinates persisted links, caching, provider batches, transaction ownership,
-and response mapping as described below. The HTTP integration is described below.
+and response mapping as described below.
 
 All provider interactions in these tests are mocked:
 
@@ -223,6 +223,13 @@ commit. A write failure never becomes a provider outcome. Existing
 classification are reused for this PDF-document operation. Missing documents use
 `PDFNotFoundError`; invalid selections use `InvalidLinkSelectionError` (422).
 
+The complete read and persistence phases run in AnyIO worker threads. Each phase
+creates, uses, and closes its session in the same worker; providers still run on
+the event loop without an open database session. AnyIO cancel scopes wait for an
+active worker phase to finish. Direct asyncio task cancellation can stop waiting
+earlier, but cannot interrupt SQL or guarantee that a write will not commit;
+session cleanup and transaction completion remain owned by the worker.
+
 Omitted/null IDs select all links in repository order (`platform`, then UUID).
 Explicit IDs are deduplicated in request order. Empty lists, unknown IDs, or IDs
 belonging to another document reject the whole operation before any provider or
@@ -281,8 +288,20 @@ the `Scraping` tag and these operations:
 | `POST /api/pdf/{document_id}/scrape` | `scrape_pdf_document` | Await scraping and persistence for selected links |
 | `GET /api/pdf/{document_id}/scrape` | `get_pdf_scrape_results` | Read every link's saved result without executing providers or writing rows |
 
-POST requires a JSON object. Use `{}` or `{"link_ids": null}` to select all
-document links; `refresh` defaults to false. To select links and force refresh:
+POST requires a JSON object with `link_ids` set to the exact literal `"all"` or a
+nonempty array of UUIDs. Use `{"link_ids": "all"}` to select all document links;
+`refresh` defaults to false.
+
+Scrape all links, reusing cached successful payloads:
+
+```json
+{
+  "link_ids": "all",
+  "refresh": false
+}
+```
+
+Scrape selected links and force refresh:
 
 ```json
 {
@@ -291,8 +310,38 @@ document links; `refresh` defaults to false. To select links and force refresh:
 }
 ```
 
-Pydantic validates UUIDs and rejects empty ID lists. Duplicate IDs are
-deduplicated in request order. The service validates document ownership and
+Replace the illustrative UUID with a persisted `links[].id` from
+`GET /api/pdf/{document_id}`. The document UUID belongs in the URL, not in the
+request body. To refresh all supported links, send
+`{"link_ids": "all", "refresh": true}`. OpenAPI `/docs` includes selectable
+examples for all links, selected links, and refreshing all links.
+
+Pydantic rejects omitted/null selections, empty ID lists, other strings,
+non-UUID array elements, and unknown fields with HTTP 422. `refresh` accepts only
+JSON booleans, not strings or numbers. Duplicate UUIDs are deduplicated in request
+order. The previous `{}` and `{"link_ids": null}` all-links bodies are no longer
+accepted. The route maps explicit `"all"` to the service's existing internal
+all-links selection; service callers and GET behavior are unchanged.
+
+These bodies return HTTP 422 with `REQUEST_VALIDATION_FAILED`:
+
+| Invalid request body | Reason |
+| --- | --- |
+| `{}` | `link_ids` is required |
+| `{"link_ids": null}` | Null cannot select all links |
+| `{"link_ids": []}` | Selected UUID arrays must be nonempty |
+| `{"link_ids": "ALL"}` | Only the exact lowercase literal `"all"` is accepted |
+| `{"link_ids": ["all"]}` | Array elements must be UUIDs |
+| `{"link_ids": "all", "refresh": "true"}` | Refresh must be a JSON boolean |
+| `{"link_ids": "all", "refresh": 1}` | Numbers are not boolean refresh values |
+| `{"link_ids": "all", "force": true}` | Unknown fields are forbidden |
+
+Malformed UUIDs and arrays mixing valid UUIDs with invalid values also return
+422. A syntactically valid UUID that is unknown or belongs to another document
+returns 422 `INVALID_LINK_SELECTION`. Invalid requests perform no provider calls
+or writes, including when refresh is requested.
+
+The service validates document ownership and
 unknown IDs before any provider call or write. POST returns only selected links;
 GET returns all links in deterministic repository order. Both return
 `ScrapeDocumentResponse`, including arbitrary nested provider payloads:
@@ -378,8 +427,9 @@ additional polling endpoint. Long scrapes remain subject to HTTP server, proxy,
 and client timeouts in addition to existing provider timeouts. A timed-out or
 disconnected client cannot assume that remote work or a database commit did not
 occur. No route-level retries are added; concurrent-request limitations described
-above still apply. Existing PDF upload, listing, detail, and legacy routes remain
-available unchanged.
+above still apply. PDF upload, listing (`GET /api/pdf`), and detail routes remain
+available. The old `/api/pdf-parsed` endpoint and its in-memory storage have been
+removed.
 
 Run the targeted API/dependency tests and PostgreSQL integration tests with:
 
