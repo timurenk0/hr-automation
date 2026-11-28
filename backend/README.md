@@ -40,6 +40,9 @@ PostgreSQL settings. Settings are read from environment variables or that root
 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Configure PostgreSQL when using Docker Compose |
 | `APIFY_TOKEN` | Required only for live LinkedIn scraping |
 | `OPENAI_API_KEY` | Optional shared AI client; missing or blank values disable it |
+| `AI_MAX_RETRIES` | OpenAI SDK retries per request; default 1, range 0–10 |
+| `AI_CONNECT_TIMEOUT_SECONDS`, `AI_READ_TIMEOUT_SECONDS`, `AI_WRITE_TIMEOUT_SECONDS`, `AI_POOL_TIMEOUT_SECONDS` | SDK timeouts; defaults 5, 60, 10, and 5 seconds |
+| `AI_GENERATION_DEADLINE_SECONDS` | One generation deadline across both stages and SDK retries; default 90 seconds |
 
 For a backend running on your machine, use `localhost` as the database host.
 For the Compose backend, use the database service name `db`. The application
@@ -194,7 +197,7 @@ revoke it and issue a replacement before live use. Removing it from source does
 not remove it from Git history. Keep replacement tokens in environment variables
 or an untracked `.env`.
 
-AI settings (`OPENAI_API_KEY`, `OPENAI_MODEL`, and `AI_MAX_RETRIES`) are declared
+AI credentials, model, retry, and timeout settings are declared
 in `core/config.py`. The single lifespan registered in `main.py` creates the
 cached database engine and, when a nonblank key is configured, a shared
 `AsyncOpenAI` client in `app.state.openai_client`. Engine creation does not open a
@@ -220,7 +223,10 @@ awaiting OpenAI, then saves new results in a separate write transaction.
 POST requires `{"job_description": "Python developer", "refresh": false}`.
 Refresh appends history. GET reads saved results without generation or writes.
 Missing documents/evaluations return 404, invalid input returns 422, unavailable
-generation returns 503, and provider failures return a controlled 502. See
+generation returns 503. Generation timeouts return 504 and provider rate limits
+return 429. Provider, structured-output, and semantic-validation failures return
+distinct controlled 502 codes. The generation deadline excludes database phases,
+and cancelled/failed generation never persists a partial evaluation. See
 [the AI guide](ai/README.md) for contracts and dependency override points.
 
 The CV-only `/analyze` and `/analysis` endpoints are retired and return HTTP 404.

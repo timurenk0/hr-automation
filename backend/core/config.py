@@ -19,7 +19,12 @@ class Settings(BaseSettings):
 
     openai_api_key: SecretStr | None = Field(default=None, repr=False)
     openai_model: str = "gpt-5.4"
-    ai_max_retries: int = Field(default=3, ge=0, le=10)
+    ai_max_retries: int = Field(default=1, ge=0, le=10)
+    ai_connect_timeout_seconds: float = Field(default=5, gt=0, allow_inf_nan=False)
+    ai_read_timeout_seconds: float = Field(default=60, gt=0, allow_inf_nan=False)
+    ai_write_timeout_seconds: float = Field(default=10, gt=0, allow_inf_nan=False)
+    ai_pool_timeout_seconds: float = Field(default=5, gt=0, allow_inf_nan=False)
+    ai_generation_deadline_seconds: float = Field(default=90, gt=0, allow_inf_nan=False)
     # Development only: log controlled failure codes without input or response data.
     ai_debug_diagnostics: bool = False
 

@@ -5,10 +5,10 @@ from unittest.mock import AsyncMock, Mock
 
 from openai import AsyncOpenAI
 from openai.types.responses import Response
-from pydantic import ValidationError
 import pytest
 
 from ai.adapters.openai import OpenAIProvider
+from ai.provider import AIProviderError
 from ai.schemas import CandidateEvaluation
 from tests.test_evaluation_repository import evaluation
 
@@ -17,7 +17,7 @@ def test_provider_passes_configured_model_and_schema_and_returns_parsed_output(e
     expected = CandidateEvaluation.model_validate(evaluation.model_dump(exclude={"score", "assessment_coverage"}))
     client = Mock(spec=AsyncOpenAI)
     client.responses = SimpleNamespace(parse=AsyncMock(
-        return_value=SimpleNamespace(output_parsed=expected),
+        return_value=SimpleNamespace(output_parsed=expected, status="completed"),
     ))
     provider = OpenAIProvider(client, "configured-model")
 
@@ -75,12 +75,10 @@ def test_sdk_structured_outputs_are_parsed_without_network(monkeypatch, kind, ev
             request.assert_awaited_once()
             return result
 
-    if kind == "invalid_schema":
-        with pytest.raises(ValidationError):
+    if kind != "success":
+        with pytest.raises(AIProviderError) as caught:
             asyncio.run(run())
-    elif kind in {"refusal", "incomplete"}:
-        with pytest.raises(RuntimeError, match="no structured output"):
-            asyncio.run(run())
+        assert caught.value.category == "structured_output"
     else:
         result = asyncio.run(run())
         assert isinstance(result, CandidateEvaluation)
@@ -88,15 +86,16 @@ def test_sdk_structured_outputs_are_parsed_without_network(monkeypatch, kind, ev
         assert result.criteria[0].evidence[0].quote == "Python"
 
 
-def test_provider_propagates_sdk_errors_without_retrying():
+def test_provider_normalizes_sdk_errors_without_adding_retries():
     failure = RuntimeError("Mock SDK failure")
     client = Mock(spec=AsyncOpenAI)
     client.responses = SimpleNamespace(parse=AsyncMock(side_effect=failure))
 
-    with pytest.raises(RuntimeError) as caught:
+    with pytest.raises(AIProviderError) as caught:
         asyncio.run(OpenAIProvider(client, "configured-model").generate_structured(
             instructions="Evaluate", input_text="Alice", output_schema=CandidateEvaluation,
         ))
 
-    assert caught.value is failure
+    assert caught.value.category == "provider"
+    assert caught.value.__cause__ is failure
     client.responses.parse.assert_awaited_once()

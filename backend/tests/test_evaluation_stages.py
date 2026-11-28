@@ -10,6 +10,7 @@ from pydantic import ValidationError
 import pytest
 
 from ai.adapters.openai import OpenAIProvider
+from ai.provider import AIProviderError
 from ai.schemas import (
     CandidateAssessment, CandidateEvaluation, CriterionAssessment, EvaluationRubric,
     RubricCriterion, ScoredCandidateEvaluation,
@@ -356,7 +357,8 @@ def test_both_stage_schemas_work_with_existing_mocked_openai_structured_output(m
                 request.assert_awaited_once()
 
     if invalid:
-        with pytest.raises(ValidationError):
+        with pytest.raises(AIProviderError) as caught:
             asyncio.run(run())
+        assert caught.value.category == "semantic_validation"
     else:
         assert asyncio.run(run()) == schema.model_validate(payload)

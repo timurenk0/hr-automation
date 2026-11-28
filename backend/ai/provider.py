@@ -1,9 +1,39 @@
 from abc import ABC, abstractmethod
-from typing import TypeVar
+import re
+from typing import Literal, TypeVar
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 OutputT = TypeVar("OutputT", bound=BaseModel)
+
+ProviderFailureCategory = Literal[
+    "timeout", "rate_limit", "provider", "structured_output", "semantic_validation",
+]
+
+
+def safe_request_id(value: object) -> str | None:
+    """Accept bounded OpenAI request IDs, never arbitrary headers or exception text."""
+    if isinstance(value, str) and re.fullmatch(r"req_[A-Za-z0-9_-]{1,128}", value):
+        return value
+    return None
+
+
+class AIProviderError(Exception):
+    """Provider-boundary failure with a controlled category and optional request ID."""
+
+    def __init__(self, category: ProviderFailureCategory, *, request_id: object = None):
+        super().__init__("AI provider generation failed.")
+        self.category = category
+        self.request_id = safe_request_id(request_id)
+
+
+def validation_failure_category(error: ValidationError) -> ProviderFailureCategory:
+    # SDK parsing also runs Pydantic's business validators. Distinguish those
+    # failures from missing fields, invalid JSON, wrong types, or forbidden fields.
+    semantic_types = {"value_error", "finite_number", "greater_than_equal", "less_than_equal"}
+    if any(issue["type"] in semantic_types for issue in error.errors(include_input=False)):
+        return "semantic_validation"
+    return "structured_output"
 
 
 class AIProvider(ABC):

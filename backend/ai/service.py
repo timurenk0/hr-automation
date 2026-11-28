@@ -4,7 +4,7 @@ from typing import Literal
 from pydantic import ValidationError
 
 from ai.context import prepare_candidate_context
-from ai.provider import AIProvider, OutputT
+from ai.provider import AIProvider, AIProviderError, OutputT
 from ai.prompts import CANDIDATE_ASSESSMENT_INSTRUCTIONS, RUBRIC_GENERATION_INSTRUCTIONS
 from ai.schemas import CandidateAssessment, CandidateContext, EvaluationRubric, ScoredCandidateEvaluation
 from ai.scoring import EvaluationRubricError, compose_evaluation, score_evaluation
@@ -40,6 +40,14 @@ class AIService:
             return await self._provider.generate_structured(
                 instructions=instructions, input_text=input_text, output_schema=output_schema,
             )
+        except AIProviderError as error:
+            if error.category == "structured_output":
+                self._diagnose("evaluation_provider_response_invalid")
+            elif error.category == "semantic_validation" and isinstance(error.__cause__, ValidationError):
+                self._diagnose_rubric_validation(error.__cause__)
+            else:
+                self._diagnose("evaluation_provider_failed")
+            raise
         except ValidationError:
             self._diagnose("evaluation_provider_response_invalid")
             raise

@@ -160,7 +160,8 @@ Python composes the outputs, calculates the score, and validates source quotatio
 No scoring, repair, or summarization request is made. An invalid/refused rubric
 stops execution after the first request; assessment failure stops without saving
 the rubric or a partial evaluation. Cancellation in either stage propagates.
-The client's existing transport retry policy is unchanged. The document workflow
+Only SDK transport retries are used; `AI_MAX_RETRIES` now defaults to one retry
+per logical stage request. There are no application or semantic retries. The document workflow
 exposes this operation through the evaluation endpoints below and persists its
 result. No background execution or automatic scraping is introduced.
 
@@ -343,19 +344,63 @@ GET and cache-hit POST work with no OpenAI credentials. Generating without the
 shared client returns 503 `AI_UNAVAILABLE`. Invalid request syntax/UUIDs return
 422 `REQUEST_VALIDATION_FAILED`; missing documents return 404 `PDF_NOT_FOUND`;
 missing or differently scoped evaluations return 404 `AI_EVALUATION_NOT_FOUND`.
-Empty candidate information returns 422 `AI_INVALID_CANDIDATE_CONTEXT`. Provider,
-refusal, and generated-validation failures return 502
-`AI_EVALUATION_GENERATION_FAILED`. Storage errors retain the existing
+Empty candidate information returns 422 `AI_INVALID_CANDIDATE_CONTEXT`.
+Generation failures use distinct controlled responses:
+
+| Failure | HTTP | Code |
+| --- | --- | --- |
+| SDK transport timeout or overall generation deadline | 504 | `AI_EVALUATION_TIMEOUT` |
+| Provider rate limit after SDK retries | 429 | `AI_EVALUATION_RATE_LIMITED` |
+| Provider connection, authentication, server, or unexpected execution failure | 502 | `AI_EVALUATION_PROVIDER_FAILED` |
+| Refusal, incomplete/missing output, invalid JSON, or schema/type failure | 502 | `AI_EVALUATION_STRUCTURED_OUTPUT_FAILED` |
+| Business validation such as invalid totals, duplicate IDs, references, or source evidence | 502 | `AI_EVALUATION_SEMANTIC_VALIDATION_FAILED` |
+
+SDK parsing also executes Pydantic business validators, so their failures are
+classified as semantic rather than retried as transport failures. Storage errors retain the existing
 `PDF_DATABASE_UNAVAILABLE` (503) / `PDF_PERSISTENCE_FAILED` (500) mappings.
 All errors use the existing envelope and exclude internal exception messages.
+
+### Timeouts and reliability telemetry
+
+The lifespan-managed client uses the pinned OpenAI SDK's public `Timeout` type.
+All values below are positive finite seconds, configured through existing settings:
+
+| Environment variable | Default | Scope |
+| --- | ---: | --- |
+| `AI_CONNECT_TIMEOUT_SECONDS` | 5 | Establish a provider connection |
+| `AI_READ_TIMEOUT_SECONDS` | 60 | SDK read inactivity timeout per attempt |
+| `AI_WRITE_TIMEOUT_SECONDS` | 10 | SDK write timeout per attempt |
+| `AI_POOL_TIMEOUT_SECONDS` | 5 | Wait for a connection from the SDK pool |
+| `AI_GENERATION_DEADLINE_SECONDS` | 90 | Entire generation phase, both stages and all SDK retries/backoff |
+| `AI_MAX_RETRIES` | 1 | SDK retries per request, integer 0–10; one retry permits two attempts |
+
+The shared application deadline starts only after cache lookup misses (or refresh
+is requested), before lazy provider resolution. It covers both generation stages,
+SDK retries and backoff, parsing, composition, scoring, and evidence validation.
+It is never reset between stages. Database reads and final persistence are outside
+the deadline; no database transaction is open while waiting for the provider.
+Timeouts and cancellation never enter persistence. A provider returning after
+suppressing cancellation cannot cause a late result to be saved. Explicit caller
+cancellation remains cancellation, not an HTTP 504. Cache hits and historical
+reads do not resolve credentials or inherit the generation deadline.
+
+`ai.adapters.openai` records each stage's monotonic duration, controlled outcome
+category, and provider request ID when exposed by the SDK response/exception.
+`ai.workflow` records total generation duration and its final category. Successful
+and cancelled operations log at INFO; failures log at WARNING. Enable INFO for
+these loggers to collect successful-stage benchmarks. Request IDs are accepted
+only in bounded `req_...` form; missing/unavailable IDs are recorded as `-`.
+No CV/job text, provider payload, URL, headers, credentials, exception message,
+or traceback is included. SDK parser exceptions do not always retain a request ID.
+HTTP server, proxy, and client timeouts remain separate deployment settings.
 
 For development troubleshooting, set `AI_DEBUG_DIAGNOSTICS=true` in the root
 `.env`. The default is false; keep it disabled outside development. Recreate the
 Compose backend after changing environment settings so its process receives the
 new value. Diagnostics add only controlled codes to server logs:
 
-- `evaluation_provider_failed`: provider execution failed, including unavailable
-  structured output. The existing workflow log separately reports exception type.
+- `evaluation_provider_failed`: provider execution failed; reliability logs report
+  the controlled failure category without raw exception text.
 - `evaluation_provider_response_invalid`: provider/SDK schema validation failed.
 - `evaluation_invalid_rubric`: returned rubric failed Python schema validation.
 - `evaluation_duplicate_criterion_id`: rubric IDs were not unique.
@@ -373,7 +418,9 @@ timezone-aware `created_at`. Nonunique composite indexes support document listin
 and exact cache lookup, ordered `created_at DESC, id DESC`. Concurrent cache misses
 can generate separate valid records; no locking or unique cache constraint is
 introduced. Listing is currently unpaginated. Request-bound evaluation remains
-subject to HTTP client/proxy/server timeouts; input length is not silently reduced.
+subject to its generation deadline and HTTP client/proxy/server timeouts; input
+length is not silently reduced. These timeout/retry changes do not alter prompt
+or result schema versions, saved histories, or cache identity.
 
 Evaluation persistence did not exist before this integration. Apply the new,
 additive revision explicitly from `backend/`:

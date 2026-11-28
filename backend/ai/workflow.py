@@ -1,18 +1,24 @@
 from collections.abc import Callable
+import asyncio
 import logging
+import math
+from time import monotonic
 from uuid import UUID
 
 from anyio.to_thread import run_sync
+from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ai.context import CandidateContextBuilder, prepare_candidate_context
 from ai.exceptions import (
-    AIEvaluationGenerationError, AIEvaluationNotFoundError,
+    AIEvaluationNotFoundError, AIEvaluationProviderError, AIEvaluationRateLimitError,
+    AIEvaluationSemanticValidationError, AIEvaluationStructuredOutputError, AIEvaluationTimeoutError,
     AIInvalidCandidateContextError, AIInvalidJobDescriptionError,
 )
 from ai.models import DocumentEvaluation
 from ai.prompts import CANDIDATE_EVALUATION_PROMPT_VERSION
+from ai.provider import AIProviderError, validation_failure_category
 from ai.repository import DocumentEvaluationRepository, hash_source_text
 from ai.schemas import (
     CANDIDATE_EVALUATION_SCHEMA_VERSION, CandidateContext,
@@ -25,6 +31,14 @@ from pdf.repository import PDFRepository
 
 
 logger = logging.getLogger(__name__)
+
+_GENERATION_ERRORS = {
+    "timeout": AIEvaluationTimeoutError,
+    "rate_limit": AIEvaluationRateLimitError,
+    "provider": AIEvaluationProviderError,
+    "structured_output": AIEvaluationStructuredOutputError,
+    "semantic_validation": AIEvaluationSemanticValidationError,
+}
 
 
 def _evaluation_response(saved: DocumentEvaluation) -> DocumentEvaluationRead:
@@ -44,15 +58,19 @@ class DocumentAIWorkflow:
     def __init__(
         self, session_factory: Callable[[], Session],
         generation_factory: Callable[[], AIService], *, model_name: str,
+        generation_deadline_seconds: float = 90,
         pdf_repository_factory: Callable[[Session], PDFRepository] = PDFRepository,
         context_builder: CandidateContextBuilder | None = None,
         evaluation_repository_factory: Callable[[Session], DocumentEvaluationRepository] = DocumentEvaluationRepository,
         evaluation_prompt_version: str = CANDIDATE_EVALUATION_PROMPT_VERSION,
         evaluation_schema_version: str = CANDIDATE_EVALUATION_SCHEMA_VERSION,
     ):
+        if not math.isfinite(generation_deadline_seconds) or generation_deadline_seconds <= 0:
+            raise ValueError("Generation deadline must be a positive finite duration")
         self._sessions = session_factory
         self._generation = generation_factory
         self._model = model_name
+        self._generation_deadline_seconds = generation_deadline_seconds
         self._pdfs = pdf_repository_factory
         self._context = context_builder if context_builder is not None else CandidateContextBuilder(session_factory)
         self._evaluations = evaluation_repository_factory
@@ -88,14 +106,48 @@ class DocumentAIWorkflow:
 
         # Resolve the shared client lazily, after all read sessions have closed.
         # AIService owns both generation stages, evidence validation, and scoring.
+        started = monotonic()
+        task = asyncio.current_task()
+        cancelling_before = task.cancelling() if task is not None else 0
+        category, request_id = "provider", None
         try:
-            result = await self._generation().evaluate_candidate(job_description, context)
-            result = ScoredCandidateEvaluation.model_validate(result)
-        except ApplicationError:
+            async with asyncio.timeout(self._generation_deadline_seconds) as deadline:
+                result = await self._generation().evaluate_candidate(job_description, context)
+                result = ScoredCandidateEvaluation.model_validate(result)
+            if task is not None and task.cancelling() > cancelling_before:
+                raise asyncio.CancelledError()
+            # A late result must not be persisted even if a provider swallowed the
+            # deadline cancellation or synchronous validation overran the budget.
+            if deadline.expired() or monotonic() - started >= self._generation_deadline_seconds:
+                raise TimeoutError()
+            category = "succeeded"
+        except asyncio.CancelledError:
+            category = "cancelled"
             raise
+        except ApplicationError:
+            category = "application"
+            raise
+        except AIProviderError as error:
+            category, request_id = error.category, error.request_id
+            raise _GENERATION_ERRORS[category]() from error
+        except TimeoutError as error:
+            category = "timeout"
+            raise AIEvaluationTimeoutError() from error
+        except ValidationError as error:
+            category = validation_failure_category(error)
+            raise _GENERATION_ERRORS[category]() from error
+        except ValueError as error:
+            category = "semantic_validation"
+            raise AIEvaluationSemanticValidationError() from error
         except Exception as error:
-            logger.error("Candidate evaluation failed: %s", type(error).__name__)
-            raise AIEvaluationGenerationError() from error
+            category = "provider"
+            raise AIEvaluationProviderError() from error
+        finally:
+            logger.log(
+                logging.INFO if category in {"succeeded", "cancelled"} else logging.WARNING,
+                "AI generation duration_ms=%.1f category=%s request_id=%s",
+                (monotonic() - started) * 1000, category, request_id or "-",
+            )
 
         return await run_sync(self._persist_evaluation, document_id, job_description, context, result)
 

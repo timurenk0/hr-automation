@@ -2,7 +2,7 @@ from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import FastAPI
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, Timeout
 
 from core.config import get_settings
 from core.database import get_engine
@@ -26,7 +26,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             if settings.openai_api_key is not None else None
         )
         if api_key and api_key.strip():
-            client = AsyncOpenAI(api_key=api_key, max_retries=settings.ai_max_retries)
+            client = AsyncOpenAI(
+                api_key=api_key, max_retries=settings.ai_max_retries,
+                timeout=Timeout(
+                    connect=settings.ai_connect_timeout_seconds,
+                    read=settings.ai_read_timeout_seconds,
+                    write=settings.ai_write_timeout_seconds,
+                    pool=settings.ai_pool_timeout_seconds,
+                ),
+            )
             resources.push_async_callback(client.close)
             app.state.openai_client = client
 

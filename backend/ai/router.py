@@ -5,7 +5,9 @@ from fastapi import APIRouter, Depends
 
 from ai.dependencies import get_document_ai_workflow
 from ai.exceptions import (
-    AIEvaluationGenerationError, AIEvaluationNotFoundError, AIUnavailableError,
+    AIEvaluationNotFoundError, AIEvaluationProviderError, AIEvaluationRateLimitError,
+    AIEvaluationSemanticValidationError, AIEvaluationStructuredOutputError, AIEvaluationTimeoutError,
+    AIUnavailableError,
     AIInvalidCandidateContextError, AIInvalidJobDescriptionError,
 )
 from ai.schemas import (
@@ -25,7 +27,9 @@ router = APIRouter(tags=["AI"])
     description="Reuse a matching job evaluation or await generation, scoring, and persistence. Refresh saves a new record.",
     responses=error_responses(
         PDFNotFoundError, AIInvalidJobDescriptionError, AIInvalidCandidateContextError,
-        AIUnavailableError, AIEvaluationGenerationError, PDFDatabaseUnavailableError, PDFPersistenceError,
+        AIUnavailableError, AIEvaluationTimeoutError, AIEvaluationRateLimitError,
+        AIEvaluationProviderError, AIEvaluationStructuredOutputError, AIEvaluationSemanticValidationError,
+        PDFDatabaseUnavailableError, PDFPersistenceError,
     ),
 )
 async def evaluate_document(

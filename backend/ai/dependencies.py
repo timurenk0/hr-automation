@@ -73,4 +73,5 @@ def get_document_ai_workflow(
 ) -> DocumentAIWorkflow:
     return DocumentAIWorkflow(
         sessions, generation, model_name=settings.openai_model, context_builder=context_builder,
+        generation_deadline_seconds=settings.ai_generation_deadline_seconds,
     )

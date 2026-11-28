@@ -13,7 +13,9 @@ from ai.dependencies import (
     get_document_ai_workflow,
 )
 from ai.exceptions import (
-    AIEvaluationGenerationError, AIEvaluationNotFoundError, AIInvalidCandidateContextError,
+    AIEvaluationNotFoundError, AIEvaluationProviderError, AIEvaluationRateLimitError,
+    AIEvaluationSemanticValidationError, AIEvaluationStructuredOutputError, AIEvaluationTimeoutError,
+    AIInvalidCandidateContextError,
     AIInvalidJobDescriptionError, AIUnavailableError,
 )
 from ai.repository import hash_source_text
@@ -123,7 +125,9 @@ def test_invalid_uuids(context, method, document_id, suffix):
 @pytest.mark.parametrize("error, status", [
     (PDFNotFoundError, 404), (AIInvalidJobDescriptionError, 422),
     (AIInvalidCandidateContextError, 422), (AIUnavailableError, 503),
-    (AIEvaluationGenerationError, 502), (PDFDatabaseUnavailableError, 503), (PDFPersistenceError, 500),
+    (AIEvaluationProviderError, 502), (AIEvaluationRateLimitError, 429),
+    (AIEvaluationStructuredOutputError, 502), (AIEvaluationSemanticValidationError, 502),
+    (AIEvaluationTimeoutError, 504), (PDFDatabaseUnavailableError, 503), (PDFPersistenceError, 500),
 ])
 def test_post_application_error_mapping(context, error, status):
     context.workflow.evaluate_document.side_effect = error("secret-internal-details")
@@ -188,6 +192,7 @@ def test_new_endpoints_and_existing_routes_registered_in_openapi():
 
     schema = app.openapi()
     base = schema["paths"]["/api/pdf/{document_id}/evaluations"]
+    assert {"429", "502", "504"} <= set(base["post"]["responses"])
     assert base["post"]["operationId"] == "evaluate_pdf_candidate"
     assert base["get"]["operationId"] == "list_pdf_evaluations"
     detail = schema["paths"]["/api/pdf/{document_id}/evaluations/{evaluation_id}"]["get"]

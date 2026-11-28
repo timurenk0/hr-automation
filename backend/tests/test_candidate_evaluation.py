@@ -11,6 +11,7 @@ from openai.types.responses import Response
 from pydantic import ValidationError
 
 from ai.adapters.openai import OpenAIProvider
+from ai.provider import AIProviderError
 from ai.prompts import (
     CANDIDATE_ASSESSMENT_INSTRUCTIONS, CANDIDATE_EVALUATION_PROMPT_VERSION,
     RUBRIC_GENERATION_INSTRUCTIONS,
@@ -391,8 +392,9 @@ def test_sdk_parses_both_stage_schemas_in_two_mocked_requests(monkeypatch, conte
                 assert request.await_count == 2
 
     if invalid:
-        with pytest.raises(ValidationError):
+        with pytest.raises(AIProviderError) as caught:
             asyncio.run(run())
+        assert caught.value.category == "structured_output"
     else:
         result = asyncio.run(run())
         assert result.score == 100

@@ -25,7 +25,31 @@ class AIInvalidCandidateContextError(ApplicationError):
     message = "The document has no valid candidate information to evaluate."
 
 
-class AIEvaluationGenerationError(ApplicationError):
+class AIEvaluationTimeoutError(ApplicationError):
+    status_code = 504
+    code = "AI_EVALUATION_TIMEOUT"
+    message = "The candidate evaluation timed out."
+
+
+class AIEvaluationRateLimitError(ApplicationError):
+    status_code = 429
+    code = "AI_EVALUATION_RATE_LIMITED"
+    message = "The AI provider is rate limited. Please try again later."
+
+
+class AIEvaluationProviderError(ApplicationError):
     status_code = 502
-    code = "AI_EVALUATION_GENERATION_FAILED"
-    message = "The candidate evaluation could not be generated."
+    code = "AI_EVALUATION_PROVIDER_FAILED"
+    message = "The AI provider could not complete the evaluation."
+
+
+class AIEvaluationStructuredOutputError(ApplicationError):
+    status_code = 502
+    code = "AI_EVALUATION_STRUCTURED_OUTPUT_FAILED"
+    message = "The AI provider returned an invalid structured response."
+
+
+class AIEvaluationSemanticValidationError(ApplicationError):
+    status_code = 502
+    code = "AI_EVALUATION_SEMANTIC_VALIDATION_FAILED"
+    message = "The generated evaluation failed validation."

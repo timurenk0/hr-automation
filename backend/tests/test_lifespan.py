@@ -62,7 +62,14 @@ def test_shared_client_is_available_until_shutdown_and_resources_are_closed(cont
     async def run():
         async with app.router.lifespan_context(app):
             assert get_openai_client(context.request) is context.client
-            context.factory.assert_called_once_with(api_key="test-only-key", max_retries=2)
+            context.factory.assert_called_once()
+            assert context.factory.call_args.kwargs["api_key"] == "test-only-key"
+            assert context.factory.call_args.kwargs["max_retries"] == 2
+            timeout = context.factory.call_args.kwargs["timeout"]
+            assert timeout.connect == context.settings.ai_connect_timeout_seconds
+            assert timeout.read == context.settings.ai_read_timeout_seconds
+            assert timeout.write == context.settings.ai_write_timeout_seconds
+            assert timeout.pool == context.settings.ai_pool_timeout_seconds
             context.engine.connect.assert_not_called()
             context.client.close.assert_not_awaited()
             context.engine.dispose.assert_not_called()

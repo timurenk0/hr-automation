@@ -45,7 +45,7 @@ def context(migrated_postgres_engine, monkeypatch):
     state = SimpleNamespace(
         engine=migrated_postgres_engine, app=app, sessions=[], failure=None, commit_failure=None,
         provider_output=generated(), loop_thread=None,
-        during_generation=None, failure_stage=None, stage_overrides={},
+        during_generation=None, failure_stage=None, stage_overrides={}, stage_delays={},
     )
     state.settings = Settings(
         database_url="postgresql+psycopg://test:test@invalid/test",
@@ -95,7 +95,7 @@ def context(migrated_postgres_engine, monkeypatch):
         state.loop_thread = get_ident()
         assert all(session.closed and session.owner != state.loop_thread for session in state.sessions)
         assert state.engine.pool.checkedout() == 0
-        await asyncio.sleep(0)
+        await asyncio.sleep(state.stage_delays.get(kwargs["text_format"], 0))
         if state.during_generation is not None:
             state.during_generation()
         if state.failure is not None and state.failure_stage in {None, kwargs["text_format"]}:
@@ -107,7 +107,7 @@ def context(migrated_postgres_engine, monkeypatch):
         else:
             rubric, assessment = evaluation_stage_outputs(state.provider_output)
             output = rubric if kwargs["text_format"] is EvaluationRubric else assessment
-        return SimpleNamespace(output_parsed=output)
+        return SimpleNamespace(output_parsed=output, status="completed")
 
     state.client = Mock(spec=AsyncOpenAI)
     state.client.close = AsyncMock()
@@ -384,7 +384,7 @@ def test_quote_from_omitted_source_data_cannot_create_a_persisted_evaluation(
     context.provider_output.criteria[0].evidence[0].quote = "SYNTHETIC_CONTACT"
     response = post(context, identity)
     assert response.status_code == 502
-    assert response.json()["error"]["code"] == "AI_EVALUATION_GENERATION_FAILED"
+    assert response.json()["error"]["code"] == "AI_EVALUATION_SEMANTIC_VALIDATION_FAILED"
     assert count(context) == 0
     assert all("commit" not in session.operations for session in context.sessions)
     assert context.client.responses.parse.await_count == 2
@@ -457,13 +457,48 @@ def test_failed_regeneration_preserves_history_and_has_no_partial_writes(context
     else:
         context.provider_output.criteria[0].evidence[0].quote = "Invented qualification"
     response = post(context, identity, refresh=True)
-    assert response.status_code == 502
-    assert response.json()["error"]["code"] == "AI_EVALUATION_GENERATION_FAILED"
+    assert response.status_code == (504 if failure == "timeout" else 502)
+    expected_code = {
+        "timeout": "AI_EVALUATION_TIMEOUT", "exception": "AI_EVALUATION_PROVIDER_FAILED",
+        "malformed": "AI_EVALUATION_STRUCTURED_OUTPUT_FAILED",
+        "weights": "AI_EVALUATION_SEMANTIC_VALIDATION_FAILED",
+        "evidence": "AI_EVALUATION_SEMANTIC_VALIDATION_FAILED",
+    }[failure]
+    assert response.json()["error"]["code"] == expected_code
     assert "secret-candidate-and-token" not in response.text + caplog.text
     assert context.http.get(f"/api/pdf/{identity}/evaluations").json() == [saved]
     assert post(context, identity).json() == saved
     assert count(context) == 1
     assert context.client.responses.parse.await_count == (4 if failure == "evidence" else 3)
+
+
+@pytest.mark.parametrize("stage", [EvaluationRubric, CandidateAssessment])
+def test_generation_deadline_returns_504_without_writing_or_losing_cached_history(context, stage):
+    identity = seed_document(context)
+    first = post(context, identity).json()
+    context.settings.ai_generation_deadline_seconds = 0.03
+    context.stage_delays[stage] = 0.2
+    before = len(context.sessions)
+
+    response = post(context, identity, refresh=True)
+
+    assert response.status_code == 504
+    assert response.json() == {"error": {
+        "code": "AI_EVALUATION_TIMEOUT", "message": "The candidate evaluation timed out.", "details": [],
+    }}
+    expected_calls = 3 if stage is EvaluationRubric else 4
+    assert context.client.responses.parse.await_count == expected_calls
+    assert all(session.closed and "commit" not in session.operations for session in context.sessions[before:])
+    assert context.engine.pool.checkedout() == 0
+    assert count(context) == 1
+
+    # Cache/history reads never resolve the now-unavailable provider and do not
+    # inherit the tiny generation deadline, even though database reads take time.
+    context.app.state.openai_client = None
+    context.settings.ai_generation_deadline_seconds = 0.001
+    assert post(context, identity).json() == first
+    assert context.http.get(f"/api/pdf/{identity}/evaluations").json() == [first]
+    assert context.client.responses.parse.await_count == expected_calls
 
 
 @pytest.mark.parametrize("failure, status", [
@@ -561,7 +596,9 @@ def test_first_generation_failure_creates_no_evaluation(context, malformed, stag
         context.failure_stage = stage
     response = post(context, identity)
     assert response.status_code == 502
-    assert response.json()["error"]["code"] == "AI_EVALUATION_GENERATION_FAILED"
+    assert response.json()["error"]["code"] == (
+        "AI_EVALUATION_STRUCTURED_OUTPUT_FAILED" if malformed else "AI_EVALUATION_PROVIDER_FAILED"
+    )
     assert count(context) == 0
     assert context.http.get(f"/api/pdf/{identity}/evaluations").json() == []
     assert all("commit" not in session.operations for session in context.sessions)

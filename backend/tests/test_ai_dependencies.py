@@ -30,7 +30,7 @@ def test_fastapi_resolves_existing_ai_dependencies_and_optional_client(monkeypat
     client = Mock()
     client.close = AsyncMock()
     client.responses = SimpleNamespace(parse=AsyncMock(
-        side_effect=[SimpleNamespace(output_parsed=item) for item in evaluation_stage_outputs(expected)],
+        side_effect=[SimpleNamespace(output_parsed=item, status="completed") for item in evaluation_stage_outputs(expected)],
     ))
     factory, engine = Mock(return_value=client), Mock()
     monkeypatch.setattr(lifecycle, "get_settings", lambda: settings)
@@ -54,7 +54,10 @@ def test_fastapi_resolves_existing_ai_dependencies_and_optional_client(monkeypat
     if configured:
         assert response.status_code == 200
         assert response.json() == evaluation.model_dump(mode="json")
-        factory.assert_called_once_with(api_key="test-only-key", max_retries=settings.ai_max_retries)
+        factory.assert_called_once()
+        assert factory.call_args.kwargs["api_key"] == "test-only-key"
+        assert factory.call_args.kwargs["max_retries"] == settings.ai_max_retries
+        assert factory.call_args.kwargs["timeout"].read == settings.ai_read_timeout_seconds
         assert client.responses.parse.await_count == 2
         assert client.responses.parse.await_args.kwargs["model"] == "configured-model"
         first, second = [call.kwargs for call in client.responses.parse.await_args_list]

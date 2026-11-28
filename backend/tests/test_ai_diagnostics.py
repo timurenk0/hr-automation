@@ -10,6 +10,7 @@ from pydantic import ValidationError
 import pytest
 
 from ai.context import CandidateContextBuilder
+from ai.provider import AIProviderError
 from ai.dependencies import get_ai_generation_factory, get_ai_service, get_document_ai_workflow
 from ai.router import router
 from ai.schemas import CandidateContext, CandidateEvaluation
@@ -114,7 +115,7 @@ def test_settings_reach_direct_and_lazy_generation_dependencies(monkeypatch, cap
         service = factory()
     else:
         service = get_ai_service(provider, settings)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(AIProviderError if lazy else RuntimeError):
         asyncio.run(service.evaluate_candidate("Python", candidate()))
     assert ("evaluation_provider_failed" in caplog.text) is enabled
 
@@ -139,8 +140,8 @@ def test_public_error_contract_and_no_persistence_are_preserved(caplog):
         })
     assert response.status_code == 502
     assert response.json() == {"error": {
-        "code": "AI_EVALUATION_GENERATION_FAILED",
-        "message": "The candidate evaluation could not be generated.", "details": [],
+        "code": "AI_EVALUATION_SEMANTIC_VALIDATION_FAILED",
+        "message": "The generated evaluation failed validation.", "details": [],
     }}
     assert "evaluation_evidence_mismatch" in caplog.text
     assert "PRIVATE_" not in caplog.text
