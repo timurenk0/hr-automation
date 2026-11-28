@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr | None = Field(default=None, repr=False)
     openai_model: str = "gpt-5.4"
     ai_max_retries: int = Field(default=1, ge=0, le=10)
+    ai_max_concurrent_requests: int = Field(default=4, gt=0)
     ai_connect_timeout_seconds: float = Field(default=5, gt=0, allow_inf_nan=False)
     ai_read_timeout_seconds: float = Field(default=60, gt=0, allow_inf_nan=False)
     ai_write_timeout_seconds: float = Field(default=10, gt=0, allow_inf_nan=False)
@@ -31,6 +32,13 @@ class Settings(BaseSettings):
     ai_assessment_max_output_tokens: int = Field(default=8192, gt=0)
     # Development only: log controlled failure codes without input or response data.
     ai_debug_diagnostics: bool = False
+
+    @field_validator("ai_max_concurrent_requests", mode="before")
+    @classmethod
+    def reject_boolean_concurrency_limit(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("AI concurrency limit must be a positive integer")
+        return value
 
     @field_validator(
         "ai_rubric_max_input_tokens", "ai_rubric_max_output_tokens",

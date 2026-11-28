@@ -41,6 +41,7 @@ PostgreSQL settings. Settings are read from environment variables or that root
 | `APIFY_TOKEN` | Required only for live LinkedIn scraping |
 | `OPENAI_API_KEY` | Optional shared AI client; missing or blank values disable it |
 | `AI_MAX_RETRIES` | OpenAI SDK retries per request; default 1, range 0–10 |
+| `AI_MAX_CONCURRENT_REQUESTS` | SDK calls in flight per process; default 4, positive integer |
 | `AI_CONNECT_TIMEOUT_SECONDS`, `AI_READ_TIMEOUT_SECONDS`, `AI_WRITE_TIMEOUT_SECONDS`, `AI_POOL_TIMEOUT_SECONDS` | SDK timeouts; defaults 5, 60, 10, and 5 seconds |
 | `AI_GENERATION_DEADLINE_SECONDS` | One generation deadline across both stages and SDK retries; default 90 seconds |
 | `AI_RUBRIC_MAX_INPUT_TOKENS`, `AI_ASSESSMENT_MAX_INPUT_TOKENS` | Independent conservative input estimates; defaults 32768 and 131072 |
@@ -231,7 +232,9 @@ distinct controlled 502 codes. Oversized complete stage inputs return controlled
 413 errors without truncation. Input budgets include instructions and schema
 overhead; estimates and actual provider usage are logged without source content.
 See the AI guide for the conservative estimation policy. The deadline excludes database phases,
-and cancelled/failed generation never persists a partial evaluation. See
+and cancelled/failed generation never persists a partial evaluation. A shared
+process-local semaphore limits active SDK calls, including retries; waiting counts
+toward the deadline. This is not RPM/TPM rate limiting or bounded admission. See
 [the AI guide](ai/README.md) for contracts and dependency override points.
 
 The CV-only `/analyze` and `/analysis` endpoints are retired and return HTTP 404.

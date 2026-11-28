@@ -85,12 +85,13 @@ def client_for(handler, *, retries=0, timeout=None):
     )
 
 
-def workflow_for(client, monkeypatch, *, deadline: float = 90):
+def workflow_for(client, monkeypatch, *, deadline: float = 90, limiter=None):
     candidate = CandidateContext(document_id=uuid4(), pdf_text="Python PRIVATE_CANDIDATE")
     builder = Mock(spec=CandidateContextBuilder)
     builder.build_async = AsyncMock(return_value=candidate)
     sessions = Mock(side_effect=AssertionError("Transport tests must not open database sessions"))
-    generation = Mock(return_value=AIService(OpenAIProvider(client, "test-model")))
+    limiter = limiter if limiter is not None else asyncio.BoundedSemaphore(4)
+    generation = Mock(return_value=AIService(OpenAIProvider(client, "test-model", limiter=limiter)))
     workflow = DocumentAIWorkflow(
         sessions, generation, model_name="test-model", context_builder=builder,
         generation_deadline_seconds=deadline,
@@ -230,7 +231,9 @@ def test_sdk_semantic_failure_logs_only_safe_categories_and_controlled_diagnosti
     async def run():
         async with client_for(handler, retries=1) as client:
             state = workflow_for(client, monkeypatch)
-            state.generation.return_value = AIService(OpenAIProvider(client, "test-model"), development_diagnostics=True)
+            state.generation.return_value = AIService(
+                OpenAIProvider(client, "test-model", limiter=asyncio.BoundedSemaphore(4)), development_diagnostics=True,
+            )
             with pytest.raises(AIEvaluationSemanticValidationError):
                 await state.workflow.evaluate_document(state.candidate.document_id, "PRIVATE_JOB")
             state.persist.assert_not_called()

@@ -21,7 +21,7 @@ def test_provider_passes_configured_model_and_schema_and_returns_parsed_output(e
         return_value=raw_ai_response(expected),
     ))
     client.responses.with_raw_response = SimpleNamespace(parse=client.responses.parse)
-    provider = OpenAIProvider(client, "configured-model")
+    provider = OpenAIProvider(client, "configured-model", limiter=asyncio.BoundedSemaphore(4))
 
     result = asyncio.run(provider.generate_structured(
         instructions="Evaluate job qualifications", input_text="Python developer", output_schema=CandidateEvaluation,
@@ -73,7 +73,7 @@ def test_sdk_structured_outputs_are_parsed_without_network(monkeypatch, kind, ev
         async with AsyncOpenAI(api_key="test-only-key", max_retries=0) as client:
             request = AsyncMock(side_effect=post)
             monkeypatch.setattr(client.responses, "_post", request)
-            provider = OpenAIProvider(client, "configured-model")
+            provider = OpenAIProvider(client, "configured-model", limiter=asyncio.BoundedSemaphore(4))
             result = await provider.generate_structured(
                 instructions="Evaluate job qualifications", input_text="Alice, Python developer",
                 output_schema=CandidateEvaluation, max_output_tokens=4096,
@@ -99,7 +99,7 @@ def test_provider_normalizes_sdk_errors_without_adding_retries():
     client.responses.with_raw_response = SimpleNamespace(parse=client.responses.parse)
 
     with pytest.raises(AIProviderError) as caught:
-        asyncio.run(OpenAIProvider(client, "configured-model").generate_structured(
+        asyncio.run(OpenAIProvider(client, "configured-model", limiter=asyncio.BoundedSemaphore(4)).generate_structured(
             instructions="Evaluate", input_text="Alice", output_schema=CandidateEvaluation, max_output_tokens=4096,
         ))
 

@@ -389,7 +389,7 @@ def test_sdk_parses_both_stage_schemas_in_two_mocked_requests(monkeypatch, conte
         async with AsyncOpenAI(api_key="test-only-key", max_retries=0) as client:
             request = AsyncMock(side_effect=post)
             monkeypatch.setattr(client.responses, "_post", request)
-            service = AIService(OpenAIProvider(client, "configured-model"))
+            service = AIService(OpenAIProvider(client, "configured-model", limiter=asyncio.BoundedSemaphore(4)))
             try:
                 return await service.evaluate_candidate("Must know Python", context)
             finally:

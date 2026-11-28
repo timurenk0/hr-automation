@@ -17,7 +17,7 @@ from main import app
 def context(monkeypatch):
     monkeypatch.setitem(Settings.model_config, "env_file", None)
     settings = Settings(
-        database_url="sqlite://", openai_api_key=None, ai_max_retries=2,
+        database_url="sqlite://", openai_api_key=None, ai_max_retries=2, ai_max_concurrent_requests=2,
     )
     engine = Mock(spec=Engine)
     client = Mock()
@@ -39,6 +39,7 @@ def test_startup_without_ai_credentials_keeps_database_available(context, key):
     async def run():
         async with app.router.lifespan_context(app):
             assert app.state.openai_client is None
+            assert isinstance(app.state.ai_generation_limiter, asyncio.BoundedSemaphore)
             with pytest.raises(HTTPException) as failure:
                 get_openai_client(context.request)
             assert failure.value.status_code == 503
@@ -50,6 +51,7 @@ def test_startup_without_ai_credentials_keeps_database_available(context, key):
 
     context.engine.dispose.assert_called_once_with()
     context.client.close.assert_not_awaited()
+    assert app.state.ai_generation_limiter is None
 
 
 @pytest.mark.parametrize("request_failure", [False, True])
@@ -62,6 +64,14 @@ def test_shared_client_is_available_until_shutdown_and_resources_are_closed(cont
     async def run():
         async with app.router.lifespan_context(app):
             assert get_openai_client(context.request) is context.client
+            limiter = app.state.ai_generation_limiter
+            await limiter.acquire()
+            await limiter.acquire()
+            assert limiter.locked()
+            limiter.release()
+            limiter.release()
+            with pytest.raises(ValueError):
+                limiter.release()
             context.factory.assert_called_once()
             assert context.factory.call_args.kwargs["api_key"] == "test-only-key"
             assert context.factory.call_args.kwargs["max_retries"] == 2
@@ -83,6 +93,7 @@ def test_shared_client_is_available_until_shutdown_and_resources_are_closed(cont
         asyncio.run(run())
 
     assert app.state.openai_client is None
+    assert app.state.ai_generation_limiter is None
     context.client.close.assert_awaited_once_with()
     context.engine.dispose.assert_called_once_with()
     assert cleanup == ["client", "engine"]
@@ -100,6 +111,7 @@ def test_ai_initialization_failure_disposes_database_engine(context):
         asyncio.run(run())
 
     assert app.state.openai_client is None
+    assert app.state.ai_generation_limiter is None
     context.engine.dispose.assert_called_once_with()
     context.client.close.assert_not_awaited()
 
@@ -116,5 +128,19 @@ def test_ai_close_failure_still_disposes_database_engine(context):
         asyncio.run(run())
 
     assert app.state.openai_client is None
+    assert app.state.ai_generation_limiter is None
     context.client.close.assert_awaited_once_with()
     context.engine.dispose.assert_called_once_with()
+
+
+def test_each_lifespan_creates_a_new_limiter_after_restart(context):
+    async def run():
+        async with app.router.lifespan_context(app):
+            first = app.state.ai_generation_limiter
+        assert app.state.ai_generation_limiter is None
+        async with app.router.lifespan_context(app):
+            second = app.state.ai_generation_limiter
+            assert first is not second
+        assert app.state.ai_generation_limiter is None
+
+    asyncio.run(run())

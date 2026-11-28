@@ -1,4 +1,5 @@
 from collections.abc import AsyncIterator
+import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import FastAPI
@@ -14,6 +15,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Own shared clients while services keep ownership of their transactions."""
     load_models()
     app.state.openai_client = None
+    app.state.ai_generation_limiter = None
 
     async with AsyncExitStack() as resources:
         # Creating the cached engine does not connect or run migrations.
@@ -21,6 +23,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         resources.callback(engine.dispose)
 
         settings = get_settings()
+        # Each application process owns one limiter, shared by all provider
+        # instances. Clear it on shutdown and on client initialization failure.
+        app.state.ai_generation_limiter = asyncio.BoundedSemaphore(settings.ai_max_concurrent_requests)
+        resources.callback(setattr, app.state, "ai_generation_limiter", None)
         api_key = (
             settings.openai_api_key.get_secret_value()
             if settings.openai_api_key is not None else None

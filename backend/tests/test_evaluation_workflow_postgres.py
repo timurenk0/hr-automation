@@ -421,7 +421,7 @@ def test_cache_invalidates_changed_input_or_version(context, change, github_prof
         from ai.adapters.openai import OpenAIProvider
         from ai.service import AIService
         context.app.dependency_overrides[get_document_ai_workflow] = lambda: DocumentAIWorkflow(
-            context.factory, lambda: AIService(OpenAIProvider(context.client, "test-model")),
+            context.factory, lambda: AIService(OpenAIProvider(context.client, "test-model", limiter=asyncio.BoundedSemaphore(4))),
             model_name="test-model",
             evaluation_prompt_version="next" if change == "prompt" else CANDIDATE_EVALUATION_PROMPT_VERSION,
             evaluation_schema_version="2" if change == "schema" else "1",
@@ -501,6 +501,65 @@ def test_generation_deadline_returns_504_without_writing_or_losing_cached_histor
     assert post(context, identity).json() == first
     assert context.http.get(f"/api/pdf/{identity}/evaluations").json() == [first]
     assert context.client.responses.parse.await_count == expected_calls
+
+
+def test_waiting_for_shared_limiter_holds_no_session_and_cache_bypasses_it(context, monkeypatch):
+    identity = seed_document(context)
+    limiter = context.app.state.ai_generation_limiter
+    capacity = context.settings.ai_max_concurrent_requests
+
+    async def hold_permits():
+        for _ in range(capacity):
+            await limiter.acquire()
+
+    def release_permits():
+        for _ in range(capacity):
+            limiter.release()
+
+    context.http.portal.call(hold_permits)
+    original_acquire = limiter.acquire
+    waiting_checks = []
+
+    async def checked_acquire():
+        # Check at the actual wait boundary, not only after timeout cleanup.
+        assert all(session.closed for session in context.sessions)
+        assert context.engine.pool.checkedout() == 0
+        waiting_checks.append(True)
+        return await original_acquire()
+
+    monkeypatch.setattr(limiter, "acquire", checked_acquire)
+    try:
+        context.settings.ai_generation_deadline_seconds = 0.03
+        response = post(context, identity)
+        assert response.status_code == 504
+        assert response.json()["error"]["code"] == "AI_EVALUATION_TIMEOUT"
+        context.client.responses.parse.assert_not_awaited()
+        assert limiter.locked()
+        assert all(session.closed and "commit" not in session.operations for session in context.sessions)
+        assert context.engine.pool.checkedout() == 0
+        assert count(context) == 0
+        assert len(waiting_checks) == 1
+    finally:
+        context.http.portal.call(release_permits)
+
+    context.settings.ai_generation_deadline_seconds = 90
+    saved = post(context, identity).json()
+    assert UUID(saved["id"])
+    assert context.client.responses.parse.await_count == 2
+    assert count(context) == 1
+    context.http.portal.call(hold_permits)
+    try:
+        before_cache = len(waiting_checks)
+        context.app.state.openai_client = None
+        context.settings.ai_generation_deadline_seconds = 0.001
+        assert post(context, identity).json() == saved
+        assert context.http.get(f"/api/pdf/{identity}/evaluations").json() == [saved]
+        assert limiter.locked()
+        assert context.client.responses.parse.await_count == 2
+        assert context.engine.pool.checkedout() == 0
+        assert len(waiting_checks) == before_cache
+    finally:
+        context.http.portal.call(release_permits)
 
 
 @pytest.mark.parametrize("stage", ["rubric", "assessment"])
@@ -697,7 +756,7 @@ def test_cancelled_evaluation_propagates_without_persistence(context, stage):
     context.failure = asyncio.CancelledError()
     context.failure_stage = stage
     workflow = DocumentAIWorkflow(
-        context.factory, lambda: AIService(OpenAIProvider(context.client, "test-model")),
+        context.factory, lambda: AIService(OpenAIProvider(context.client, "test-model", limiter=asyncio.BoundedSemaphore(4))),
         model_name="test-model",
     )
     with pytest.raises(asyncio.CancelledError):

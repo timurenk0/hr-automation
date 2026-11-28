@@ -1,4 +1,5 @@
 from collections.abc import Callable
+import asyncio
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request
@@ -24,11 +25,19 @@ def get_openai_client(request: Request) -> AsyncOpenAI:
     return client
 
 
+def get_ai_generation_limiter(request: Request) -> asyncio.BoundedSemaphore:
+    limiter: asyncio.BoundedSemaphore | None = getattr(request.app.state, "ai_generation_limiter", None)
+    if limiter is None:
+        raise AIUnavailableError()
+    return limiter
+
+
 def get_ai_provider(
     client: Annotated[AsyncOpenAI, Depends(get_openai_client)],
     settings: Annotated[Settings, Depends(get_settings)],
+    limiter: Annotated[asyncio.BoundedSemaphore, Depends(get_ai_generation_limiter)],
 ) -> AIProvider:
-    return OpenAIProvider(client=client, model=settings.openai_model)
+    return OpenAIProvider(client=client, model=settings.openai_model, limiter=limiter)
 
 
 def get_ai_service(
@@ -60,7 +69,10 @@ def get_ai_generation_factory(
     def generation_factory() -> AIService:
         if client is None:
             raise AIUnavailableError()
-        return get_ai_service(get_ai_provider(client, settings), settings)
+        # Resolve the lifespan resource only on a generation cache miss. Read-only
+        # operations need neither this dependency nor an available permit.
+        provider = get_ai_provider(client, settings, get_ai_generation_limiter(request))
+        return get_ai_service(provider, settings)
 
     return generation_factory
 

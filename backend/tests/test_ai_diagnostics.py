@@ -111,6 +111,7 @@ def test_settings_reach_direct_and_lazy_generation_dependencies(monkeypatch, cap
         client.responses.with_raw_response = SimpleNamespace(parse=client.responses.parse)
         app = FastAPI()
         app.state.openai_client = client
+        app.state.ai_generation_limiter = asyncio.BoundedSemaphore(4)
         factory = get_ai_generation_factory(Request({"type": "http", "app": app}), settings)
         provider.generate_structured.assert_not_called()
         service = factory()

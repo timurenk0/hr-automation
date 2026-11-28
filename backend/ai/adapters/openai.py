@@ -26,9 +26,10 @@ def _usage_count(usage: object, field: str) -> int | None:
 class OpenAIProvider(AIProvider):
     """OpenAI implementation of the structured AI provider interface."""
 
-    def __init__(self, client: AsyncOpenAI, model: str) -> None:
+    def __init__(self, client: AsyncOpenAI, model: str, *, limiter: asyncio.BoundedSemaphore) -> None:
         self._client = client
         self._model = model
+        self._limiter = limiter
 
     async def generate_structured(
         self, *, instructions: str, input_text: str, output_schema: type[OutputT], max_output_tokens: int,
@@ -39,6 +40,9 @@ class OpenAIProvider(AIProvider):
             output_schema.__name__, "structured",
         )
         started = monotonic()
+        wait_started = started
+        permit_wait_ms = None
+        sdk_duration_ms = 0.0
         category, request_id = "provider", None
         reason = "provider_error"
         input_tokens = output_tokens = total_tokens = None
@@ -48,10 +52,19 @@ class OpenAIProvider(AIProvider):
         try:
             # This SDK wrapper invokes responses.parse once but defers its output
             # parser, so truncated JSON cannot hide usage, status, or request IDs.
-            raw_response = await self._client.responses.with_raw_response.parse(
-                model=self._model, instructions=instructions, input=input_text,
-                text_format=output_schema, max_output_tokens=max_output_tokens, truncation="disabled",
-            )
+            wait_started = monotonic()
+            async with self._limiter:
+                sdk_started = monotonic()
+                permit_wait_ms = (sdk_started - wait_started) * 1000
+                try:
+                    # Hold one permit across SDK retries/backoff; never across
+                    # validation/scoring, database work, or the next stage.
+                    raw_response = await self._client.responses.with_raw_response.parse(
+                        model=self._model, instructions=instructions, input=input_text,
+                        text_format=output_schema, max_output_tokens=max_output_tokens, truncation="disabled",
+                    )
+                finally:
+                    sdk_duration_ms = (monotonic() - sdk_started) * 1000
             request_id = safe_request_id(raw_response.request_id)
             body = json.loads(raw_response.content)
             if not isinstance(body, dict):
@@ -128,15 +141,18 @@ class OpenAIProvider(AIProvider):
             reason = "output_token_limit" if isinstance(error, LengthFinishReasonError) else category
             raise AIProviderError(category, request_id=request_id) from error
         finally:
+            if permit_wait_ms is None:
+                permit_wait_ms = (monotonic() - wait_started) * 1000
             # Never log inputs, outputs, headers, URLs, exception text or tracebacks.
             logger.log(
                 logging.INFO if category in {"succeeded", "cancelled"} else logging.WARNING,
                 "AI provider stage=%s duration_ms=%.1f category=%s request_id=%s reason=%s "
                 "estimated_input_tokens=%d max_output_tokens=%d provider_input_tokens=%s "
-                "provider_output_tokens=%s provider_total_tokens=%s",
+                "provider_output_tokens=%s provider_total_tokens=%s permit_wait_ms=%.1f sdk_duration_ms=%.1f",
                 stage, (monotonic() - started) * 1000, category, request_id or "-",
                 reason, estimate, max_output_tokens,
                 input_tokens if input_tokens is not None else "-",
                 output_tokens if output_tokens is not None else "-",
                 total_tokens if total_tokens is not None else "-",
+                permit_wait_ms, sdk_duration_ms,
             )

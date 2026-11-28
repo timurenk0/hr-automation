@@ -89,7 +89,7 @@ from core.database import Base
 
 assert not Base.metadata.tables
 engine = Mock()
-settings = SimpleNamespace(openai_api_key=None)
+settings = SimpleNamespace(openai_api_key=None, ai_max_concurrent_requests=4)
 app = FastAPI(lifespan=lifecycle.lifespan)
 
 async def run():

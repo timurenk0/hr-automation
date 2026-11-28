@@ -445,6 +445,83 @@ No CV/job text, provider payload, URL, headers, credentials, exception message,
 or traceback is included. Transport failures may have neither usage nor a request ID.
 HTTP server, proxy, and client timeouts remain separate deployment settings.
 
+### Process-local concurrency
+
+`AI_MAX_CONCURRENT_REQUESTS` is a positive integer, default **4**. Lifespan creates
+one `asyncio.BoundedSemaphore` in `app.state.ai_generation_limiter`, and clears it
+on shutdown or client initialization failure. Dependencies inject this same object
+into every OpenAI provider; no per-request semaphore or hidden global is created.
+Standalone callers must explicitly pass a shared limiter to `OpenAIProvider`.
+
+Each rubric or assessment request acquires one permit only around the SDK call.
+The permit stays held through SDK transport retries and backoff, then is released
+before output parsing, business validation, scoring, or persistence. Exceptions
+and cancellation release acquired permits; cancelling a waiter does not release
+another request's permit. Each stage reacquires separately, allowing other waiting
+operations to proceed between stages. There is no evaluation-wide permit.
+
+Waiting occurs inside the existing overall generation deadline. Expiry while
+waiting returns 504 `AI_EVALUATION_TIMEOUT` without contacting the provider or
+saving a result. Database read sessions close before waiting or generating; the
+write session is opened only after successful generation. Cache hits and historical
+reads need no permit or provider construction, even if all permits are held or the
+limiter/client is unavailable. Stage logs also include `permit_wait_ms` and
+`sdk_duration_ms`, separating queue wait from the SDK call including retries.
+
+This limit is **per application process/lifespan**. Multiple server workers or
+replicas have independent limits; four permits in each of four workers permits
+up to sixteen simultaneous SDK calls. This does not implement distributed limits,
+RPM/TPM rate limiting, fairness guarantees, or bounded job admission. An unbounded
+number of incoming request tasks can wait for permits until their deadlines;
+limiting active SDK calls does not bound queued requests or their memory usage.
+Restart the backend to apply a changed concurrency setting.
+
+### Synthetic regression comparison
+
+Run the explicit development benchmark from `backend/`:
+
+```bash
+.venv/bin/python -m tests.benchmark_ai_concurrency
+```
+
+It uses fixed synthetic PDF/GitHub/LinkedIn fixtures, fixed rubric/assessment JSON,
+and in-memory SDK transports with **10 ms delay per HTTP attempt**. No live OpenAI
+or scraping calls occur; the cache/deadline benchmark database phases are mocked.
+The following example is a local run, with one warm-up discarded and three
+service-time samples per fixture. Timing varies with local scheduling and CPU;
+these are not live-provider performance, inference-quality, billing, or SQL-latency
+measurements. Raw columns are hypothetical unprojected size estimates; actual
+generation always uses the projection.
+
+| Fixture | Raw → projected context bytes | Rubric input estimate | Assessment estimate raw → projected | Calls per success | Mocked median service ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| PDF only | 107 → 107 | 2822 | 4972 → 4972 | 2 | 31.09 |
+| GitHub profile + repository | 3304 → 1485 | 2822 | 8327 → 6482 | 2 | 33.85 |
+| LinkedIn | 5318 → 1296 | 2822 | 10393 → 6323 | 2 | 36.31 |
+| Combined | 8516 → 2675 | 2822 | 13749 → 7834 | 2 | 34.20 |
+
+The job-only rubric estimate is constant across fixtures. Projection reduces the
+combined context by 68.6%, while the complete assessment input estimate drops
+43.0%; fixed instructions/schema overhead remain. Estimates use the conservative
+UTF-8 policy above, not measured model tokens. Successful fixtures use two logical
+SDK calls and two HTTP attempts; no extra preparation requests are introduced.
+
+For six concurrent combined-fixture evaluations (12 HTTP attempts), observed
+peak in-flight calls were exactly 1/2/4 for configured limits 1/2/4. Mocked batch
+times were 249.37/115.00/69.38 ms respectively. These demonstrate local throttling
+under simulated I/O, not real-provider throughput or capacity planning guidance.
+
+| Synthetic case | Outcome | Logical calls reaching transport | HTTP attempts | Mocked elapsed ms |
+| --- | --- | ---: | ---: | ---: |
+| Rubric input limit | Input-budget failure (HTTP 413 mapping) | 0 | 0 | 0.43 |
+| Truncated assessment | Structured-output failure (HTTP 502 mapping) | 2 | 2 | 32.63 |
+| Repeated provider rate limit | Rate-limit failure after one SDK retry (HTTP 429 mapping) | 1 | 2 | 61.04 |
+| Held permit + 20 ms deadline | Timeout (HTTP 504 mapping) | 0 | 0 | 23.58 |
+| Cache hit with held permit | Saved result returned | 0 | 0 | 2.32 |
+
+Separate PostgreSQL regression tests verify real session closure, atomic
+persistence/history retention, and cache retrieval while the limiter is saturated.
+
 For development troubleshooting, set `AI_DEBUG_DIAGNOSTICS=true` in the root
 `.env`. The default is false; keep it disabled outside development. Recreate the
 Compose backend after changing environment settings so its process receives the

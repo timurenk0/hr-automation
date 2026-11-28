@@ -354,7 +354,7 @@ def test_both_stage_schemas_work_with_existing_mocked_openai_structured_output(m
             request = AsyncMock(side_effect=post)
             monkeypatch.setattr(client.responses, "_post", request)
             try:
-                return await OpenAIProvider(client, "configured-model").generate_structured(
+                return await OpenAIProvider(client, "configured-model", limiter=asyncio.BoundedSemaphore(4)).generate_structured(
                     instructions="Synthetic stage instructions", input_text="Synthetic input", output_schema=schema,
                     max_output_tokens=4096,
                 )
