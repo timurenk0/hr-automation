@@ -25,6 +25,18 @@ class AIInvalidCandidateContextError(ApplicationError):
     message = "The document has no valid candidate information to evaluate."
 
 
+class AIRubricInputTooLargeError(ApplicationError):
+    status_code = 413
+    code = "AI_RUBRIC_INPUT_TOO_LARGE"
+    message = "The job description exceeds the rubric generation input budget."
+
+
+class AIAssessmentInputTooLargeError(ApplicationError):
+    status_code = 413
+    code = "AI_ASSESSMENT_INPUT_TOO_LARGE"
+    message = "The candidate context and rubric exceed the assessment input budget."
+
+
 class AIEvaluationTimeoutError(ApplicationError):
     status_code = 504
     code = "AI_EVALUATION_TIMEOUT"

@@ -11,24 +11,27 @@ from ai.adapters.openai import OpenAIProvider
 from ai.provider import AIProviderError
 from ai.schemas import CandidateEvaluation
 from tests.test_evaluation_repository import evaluation
+from tests.conftest import raw_ai_response
 
 
 def test_provider_passes_configured_model_and_schema_and_returns_parsed_output(evaluation):
     expected = CandidateEvaluation.model_validate(evaluation.model_dump(exclude={"score", "assessment_coverage"}))
     client = Mock(spec=AsyncOpenAI)
     client.responses = SimpleNamespace(parse=AsyncMock(
-        return_value=SimpleNamespace(output_parsed=expected, status="completed"),
+        return_value=raw_ai_response(expected),
     ))
+    client.responses.with_raw_response = SimpleNamespace(parse=client.responses.parse)
     provider = OpenAIProvider(client, "configured-model")
 
     result = asyncio.run(provider.generate_structured(
         instructions="Evaluate job qualifications", input_text="Python developer", output_schema=CandidateEvaluation,
+        max_output_tokens=4096,
     ))
 
     assert result is expected
     client.responses.parse.assert_awaited_once_with(
         model="configured-model", instructions="Evaluate job qualifications", input="Python developer",
-        text_format=CandidateEvaluation,
+        text_format=CandidateEvaluation, max_output_tokens=4096, truncation="disabled",
     )
 
 
@@ -61,7 +64,10 @@ def test_sdk_structured_outputs_are_parsed_without_network(monkeypatch, kind, ev
         assert schema["strict"] is True
         assert schema["name"] == "CandidateEvaluation"
         assert schema["schema"]["additionalProperties"] is False
-        return options["post_parser"](raw_response)
+        return SimpleNamespace(
+            content=raw_response.model_dump_json().encode(), request_id="req_mock",
+            parse=lambda: options["post_parser"](raw_response),
+        )
 
     async def run():
         async with AsyncOpenAI(api_key="test-only-key", max_retries=0) as client:
@@ -70,7 +76,7 @@ def test_sdk_structured_outputs_are_parsed_without_network(monkeypatch, kind, ev
             provider = OpenAIProvider(client, "configured-model")
             result = await provider.generate_structured(
                 instructions="Evaluate job qualifications", input_text="Alice, Python developer",
-                output_schema=CandidateEvaluation,
+                output_schema=CandidateEvaluation, max_output_tokens=4096,
             )
             request.assert_awaited_once()
             return result
@@ -90,10 +96,11 @@ def test_provider_normalizes_sdk_errors_without_adding_retries():
     failure = RuntimeError("Mock SDK failure")
     client = Mock(spec=AsyncOpenAI)
     client.responses = SimpleNamespace(parse=AsyncMock(side_effect=failure))
+    client.responses.with_raw_response = SimpleNamespace(parse=client.responses.parse)
 
     with pytest.raises(AIProviderError) as caught:
         asyncio.run(OpenAIProvider(client, "configured-model").generate_structured(
-            instructions="Evaluate", input_text="Alice", output_schema=CandidateEvaluation,
+            instructions="Evaluate", input_text="Alice", output_schema=CandidateEvaluation, max_output_tokens=4096,
         ))
 
     assert caught.value.category == "provider"

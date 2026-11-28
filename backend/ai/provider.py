@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+import json
 import re
 from typing import Literal, TypeVar
 
@@ -9,6 +10,35 @@ OutputT = TypeVar("OutputT", bound=BaseModel)
 ProviderFailureCategory = Literal[
     "timeout", "rate_limit", "provider", "structured_output", "semantic_validation",
 ]
+
+
+def estimate_request_input_tokens(
+    *, instructions: str, input_text: str, output_schema: type[BaseModel],
+) -> int:
+    """Conservative local policy estimate, not a model tokenizer or billing count.
+
+    Count one token per UTF-8 byte of the complete serialized text/schema
+    envelope, plus 64 for provider framing. Include escaping, schema metadata,
+    and instructions; do not use an English-only characters/4 approximation.
+    """
+    envelope = {
+        "instructions": instructions, "input": input_text,
+        "text": {"format": {
+            "type": "json_schema", "name": output_schema.__name__, "strict": True,
+            "schema": output_schema.model_json_schema(),
+        }},
+    }
+    return len(json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + 64
+
+
+class AIInputBudgetError(ValueError):
+    """A stage input exceeds policy; carry only safe sizes and a controlled stage."""
+
+    def __init__(self, stage: Literal["rubric", "assessment"], estimated_tokens: int, limit: int):
+        super().__init__("AI generation input exceeds its configured budget.")
+        self.stage = stage
+        self.estimated_tokens = estimated_tokens
+        self.limit = limit
 
 
 def safe_request_id(value: object) -> str | None:
@@ -41,7 +71,7 @@ class AIProvider(ABC):
 
     @abstractmethod
     async def generate_structured(
-        self, *, instructions: str, input_text: str, output_schema: type[OutputT]
+        self, *, instructions: str, input_text: str, output_schema: type[OutputT], max_output_tokens: int,
     ) -> OutputT:
         """Generate a response validated against the supplied Pydantic schema.
 
@@ -49,6 +79,7 @@ class AIProvider(ABC):
             instructions: Instructions defining the model's task.
             input_text: Content to analyze.
             output_schema: Pydantic model defining the expected output.
+            max_output_tokens: Explicit output cap, including model reasoning tokens.
 
         Returns:
             An instance of output_schema.

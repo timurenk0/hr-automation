@@ -43,6 +43,8 @@ PostgreSQL settings. Settings are read from environment variables or that root
 | `AI_MAX_RETRIES` | OpenAI SDK retries per request; default 1, range 0–10 |
 | `AI_CONNECT_TIMEOUT_SECONDS`, `AI_READ_TIMEOUT_SECONDS`, `AI_WRITE_TIMEOUT_SECONDS`, `AI_POOL_TIMEOUT_SECONDS` | SDK timeouts; defaults 5, 60, 10, and 5 seconds |
 | `AI_GENERATION_DEADLINE_SECONDS` | One generation deadline across both stages and SDK retries; default 90 seconds |
+| `AI_RUBRIC_MAX_INPUT_TOKENS`, `AI_ASSESSMENT_MAX_INPUT_TOKENS` | Independent conservative input estimates; defaults 32768 and 131072 |
+| `AI_RUBRIC_MAX_OUTPUT_TOKENS`, `AI_ASSESSMENT_MAX_OUTPUT_TOKENS` | Independent SDK output caps; defaults 4096 and 8192 |
 
 For a backend running on your machine, use `localhost` as the database host.
 For the Compose backend, use the database service name `db`. The application
@@ -225,7 +227,10 @@ Refresh appends history. GET reads saved results without generation or writes.
 Missing documents/evaluations return 404, invalid input returns 422, unavailable
 generation returns 503. Generation timeouts return 504 and provider rate limits
 return 429. Provider, structured-output, and semantic-validation failures return
-distinct controlled 502 codes. The generation deadline excludes database phases,
+distinct controlled 502 codes. Oversized complete stage inputs return controlled
+413 errors without truncation. Input budgets include instructions and schema
+overhead; estimates and actual provider usage are logged without source content.
+See the AI guide for the conservative estimation policy. The deadline excludes database phases,
 and cancelled/failed generation never persists a partial evaluation. See
 [the AI guide](ai/README.md) for contracts and dependency override points.
 

@@ -35,7 +35,13 @@ def get_ai_service(
     provider: Annotated[AIProvider, Depends(get_ai_provider)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> AIService:
-    return AIService(provider, development_diagnostics=settings.ai_debug_diagnostics)
+    return AIService(
+        provider, development_diagnostics=settings.ai_debug_diagnostics,
+        rubric_max_input_tokens=settings.ai_rubric_max_input_tokens,
+        rubric_max_output_tokens=settings.ai_rubric_max_output_tokens,
+        assessment_max_input_tokens=settings.ai_assessment_max_input_tokens,
+        assessment_max_output_tokens=settings.ai_assessment_max_output_tokens,
+    )
 
 
 def get_ai_session_factory() -> Callable[[], Session]:

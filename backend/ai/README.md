@@ -111,8 +111,8 @@ is rejected before filtering can conceal it.
 
 This is field selection, not a general PII scrub. PDF and professional text can
 still contain personal data. Allowlisted fields must be maintained when supported
-providers change their payload formats; no summarization or token enforcement is
-performed. The representative synthetic fixture in
+providers change their payload formats. The builder does not summarize or truncate;
+generation checks the complete projected context against its input budget. The representative synthetic fixture in
 `tests/test_ai_context_projection.py::representative_context` shrinks from 8,516
 to 2,675 UTF-8 candidate JSON bytes (68.6%), including PDF/provenance metadata and
 excluding job text/instructions. Actual minimal repository fixtures are already
@@ -269,8 +269,54 @@ evaluation = await AIService(mock_provider).evaluate_candidate(
 print(evaluation.score, evaluation.assessment_coverage)
 ```
 
-Evaluations are stored exclusively in `document_evaluations`. Input-size
-policies remain a future concern; the workflow does not truncate source data or add model calls.
+Evaluations are stored exclusively in `document_evaluations`. Oversized generation
+inputs are rejected without removing requirements or source evidence. No budget
+preparation request or summarization call is added.
+
+### Independent stage token budgets
+
+Four positive integer settings control generation independently:
+
+| Environment variable | Default | Meaning |
+| --- | ---: | --- |
+| `AI_RUBRIC_MAX_INPUT_TOKENS` | 32768 | Maximum estimated complete rubric input |
+| `AI_RUBRIC_MAX_OUTPUT_TOKENS` | 4096 | SDK rubric output token cap |
+| `AI_ASSESSMENT_MAX_INPUT_TOKENS` | 131072 | Maximum estimated complete assessment input |
+| `AI_ASSESSMENT_MAX_OUTPUT_TOKENS` | 8192 | SDK assessment output token cap |
+
+Input limits use a deterministic, conservative local estimate: one token per
+UTF-8 byte of the serialized instructions/input/JSON-schema-format envelope,
+plus 64 framing units. This includes JSON escaping, Unicode, schema definitions,
+names, and format metadata. It is not a model tokenizer or provider billing count;
+it can reject an input whose actual token count would be lower. No tokenizer
+dependency, network token-count request, or model-name-dependent guess is required.
+The supported stage schemas are tested against the schema envelope actually sent
+by the pinned SDK. Tune these policy limits using provider-reported usage; they
+are not a lookup of any model's context-window maximum.
+
+The complete job description is checked before rubric generation. Candidate data
+is sized after the existing professional-field projection, with original text and
+provenance unchanged. A context that already exceeds the assessment limit without
+a rubric is rejected before either call. After rubric validation, the complete
+rubric/context/instructions/schema input is checked again before assessment.
+An estimate equal to the configured limit is accepted; a larger estimate is rejected.
+
+Oversized inputs return HTTP 413 in the existing error envelope:
+`AI_RUBRIC_INPUT_TOO_LARGE` or `AI_ASSESSMENT_INPUT_TOO_LARGE`. These are input
+policy failures, not provider failures. They never produce partial evaluation rows.
+The projection, actual model context JSON, context hash, evidence checks, and saved
+snapshot remain consistent. Budget changes do not invalidate existing cache keys;
+cache hits and historical reads remain available even when new limits are smaller.
+Refresh always applies current limits.
+
+Every SDK request passes the stage's explicit `max_output_tokens` and
+`truncation="disabled"`. The output cap includes reasoning tokens, not just visible
+JSON. The existing `responses.parse()` raw-response wrapper exposes status, usage,
+and request ID before structured parsing. Incomplete responses (including
+`max_output_tokens` exhaustion), refused/mixed-refusal output, partial messages,
+missing parsed data, or output usage beyond the cap fail as controlled structured
+output errors. Even valid-looking JSON in an incomplete response is rejected.
+There is no semantic retry, repair, or partial-result persistence.
 
 ## Evaluation HTTP workflow
 
@@ -349,6 +395,8 @@ Generation failures use distinct controlled responses:
 
 | Failure | HTTP | Code |
 | --- | --- | --- |
+| Rubric input budget exceeded | 413 | `AI_RUBRIC_INPUT_TOO_LARGE` |
+| Assessment input budget exceeded | 413 | `AI_ASSESSMENT_INPUT_TOO_LARGE` |
 | SDK transport timeout or overall generation deadline | 504 | `AI_EVALUATION_TIMEOUT` |
 | Provider rate limit after SDK retries | 429 | `AI_EVALUATION_RATE_LIMITED` |
 | Provider connection, authentication, server, or unexpected execution failure | 502 | `AI_EVALUATION_PROVIDER_FAILED` |
@@ -385,13 +433,16 @@ cancellation remains cancellation, not an HTTP 504. Cache hits and historical
 reads do not resolve credentials or inherit the generation deadline.
 
 `ai.adapters.openai` records each stage's monotonic duration, controlled outcome
-category, and provider request ID when exposed by the SDK response/exception.
+category/reason, estimated input tokens, configured output cap, and provider-reported
+input/output/total token usage. Missing usage is `-`, not a fabricated zero. It also
+records the request ID when exposed by the SDK response/exception. Metadata is
+captured before output parsing so truncated JSON cannot hide usage or request IDs.
 `ai.workflow` records total generation duration and its final category. Successful
 and cancelled operations log at INFO; failures log at WARNING. Enable INFO for
 these loggers to collect successful-stage benchmarks. Request IDs are accepted
 only in bounded `req_...` form; missing/unavailable IDs are recorded as `-`.
 No CV/job text, provider payload, URL, headers, credentials, exception message,
-or traceback is included. SDK parser exceptions do not always retain a request ID.
+or traceback is included. Transport failures may have neither usage nor a request ID.
 HTTP server, proxy, and client timeouts remain separate deployment settings.
 
 For development troubleshooting, set `AI_DEBUG_DIAGNOSTICS=true` in the root

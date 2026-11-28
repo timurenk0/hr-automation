@@ -15,7 +15,7 @@ from core import lifespan as lifecycle
 from core.config import Settings, get_settings
 from core.exception_handlers import register_exception_handlers
 from tests.test_evaluation_repository import evaluation
-from tests.conftest import evaluation_stage_outputs
+from tests.conftest import evaluation_stage_outputs, raw_ai_response
 
 
 @pytest.mark.parametrize("configured", [True, False])
@@ -24,14 +24,16 @@ def test_fastapi_resolves_existing_ai_dependencies_and_optional_client(monkeypat
     settings = Settings(
         database_url="sqlite://", openai_model="configured-model",
         openai_api_key=SecretStr("test-only-key") if configured else None,
+        ai_rubric_max_output_tokens=1234, ai_assessment_max_output_tokens=2345,
     )
     expected = CandidateEvaluation.model_validate(evaluation.model_dump(exclude={"score", "assessment_coverage"}))
     candidate = CandidateContext(document_id=uuid4(), pdf_text="Python")
     client = Mock()
     client.close = AsyncMock()
     client.responses = SimpleNamespace(parse=AsyncMock(
-        side_effect=[SimpleNamespace(output_parsed=item, status="completed") for item in evaluation_stage_outputs(expected)],
+        side_effect=[raw_ai_response(item) for item in evaluation_stage_outputs(expected)],
     ))
+    client.responses.with_raw_response = SimpleNamespace(parse=client.responses.parse)
     factory, engine = Mock(return_value=client), Mock()
     monkeypatch.setattr(lifecycle, "get_settings", lambda: settings)
     monkeypatch.setattr(lifecycle, "get_engine", lambda: engine)
@@ -63,10 +65,13 @@ def test_fastapi_resolves_existing_ai_dependencies_and_optional_client(monkeypat
         first, second = [call.kwargs for call in client.responses.parse.await_args_list]
         assert first["input"] == "JOB DESCRIPTION:\nPython developer"
         assert first["text_format"] is EvaluationRubric
+        assert first["max_output_tokens"] == 1234
         assert second["input"] == (
             f"VALIDATED RUBRIC:\n{evaluation_stage_outputs(expected)[0].model_dump_json()}\n\nCANDIDATE INFORMATION:\n{candidate.to_json()}"
         )
         assert second["text_format"] is CandidateAssessment
+        assert second["max_output_tokens"] == 2345
+        assert first["truncation"] == second["truncation"] == "disabled"
         client.close.assert_awaited_once_with()
     else:
         assert response.status_code == 503

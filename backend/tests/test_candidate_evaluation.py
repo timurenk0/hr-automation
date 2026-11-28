@@ -2,6 +2,7 @@ import asyncio
 from copy import deepcopy
 import json
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
@@ -379,7 +380,10 @@ def test_sdk_parses_both_stage_schemas_in_two_mocked_requests(monkeypatch, conte
                         "status": "completed", "content": [{"type": "output_text",
                         "text": json.dumps(payloads[schema["name"]]), "annotations": []}]}],
         })
-        return options["post_parser"](raw)
+        return SimpleNamespace(
+            content=raw.model_dump_json().encode(), request_id="req_mock",
+            parse=lambda: options["post_parser"](raw),
+        )
 
     async def run():
         async with AsyncOpenAI(api_key="test-only-key", max_retries=0) as client:

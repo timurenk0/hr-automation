@@ -23,6 +23,7 @@ from ai.prompts import (
     CANDIDATE_ASSESSMENT_INSTRUCTIONS, CANDIDATE_EVALUATION_PROMPT_VERSION, RUBRIC_GENERATION_INSTRUCTIONS,
 )
 from ai.repository import hash_source_text
+from ai.provider import estimate_request_input_tokens
 from ai.router import router
 from ai.schemas import CandidateAssessment, CandidateContext, CandidateEvaluation, EvaluationRubric
 from ai.workflow import DocumentAIWorkflow
@@ -34,7 +35,7 @@ from pdf.models import PDFDocument, PDFLink
 from scraper.models import ScrapeResult
 from scraper.repository import ScrapeResultRepository
 from scraper.dependencies import get_scrape_session_factory
-from tests.conftest import evaluation_stage_outputs
+from tests.conftest import evaluation_stage_outputs, raw_ai_response
 
 
 @pytest.fixture
@@ -107,11 +108,12 @@ def context(migrated_postgres_engine, monkeypatch):
         else:
             rubric, assessment = evaluation_stage_outputs(state.provider_output)
             output = rubric if kwargs["text_format"] is EvaluationRubric else assessment
-        return SimpleNamespace(output_parsed=output, status="completed")
+        return raw_ai_response(output)
 
     state.client = Mock(spec=AsyncOpenAI)
     state.client.close = AsyncMock()
     state.client.responses = SimpleNamespace(parse=AsyncMock(side_effect=parse))
+    state.client.responses.with_raw_response = SimpleNamespace(parse=state.client.responses.parse)
     state.factory = TrackingSession
     monkeypatch.setattr(lifecycle, "get_settings", lambda: state.settings)
     monkeypatch.setattr(lifecycle, "get_engine", lambda: state.engine)
@@ -499,6 +501,52 @@ def test_generation_deadline_returns_504_without_writing_or_losing_cached_histor
     assert post(context, identity).json() == first
     assert context.http.get(f"/api/pdf/{identity}/evaluations").json() == [first]
     assert context.client.responses.parse.await_count == expected_calls
+
+
+@pytest.mark.parametrize("stage", ["rubric", "assessment"])
+def test_input_budget_rejection_preserves_saved_history_and_cache_without_credentials(context, stage):
+    identity = seed_document(context)
+    saved = post(context, identity).json()
+    assert context.client.responses.parse.await_count == 2
+    setattr(context.settings, f"ai_{stage}_max_input_tokens", 1)
+    before = len(context.sessions)
+
+    response = post(context, identity, refresh=True)
+
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == f"AI_{stage.upper()}_INPUT_TOO_LARGE"
+    assert response.json()["error"]["details"] == []
+    assert context.client.responses.parse.await_count == 2
+    assert count(context) == 1
+    assert all(session.closed and "commit" not in session.operations for session in context.sessions[before:])
+    assert context.engine.pool.checkedout() == 0
+    context.app.state.openai_client = None
+    assert post(context, identity).json() == saved
+    assert context.http.get(f"/api/pdf/{identity}/evaluations").json() == [saved]
+    assert context.client.responses.parse.await_count == 2
+
+
+def test_complete_assessment_overflow_makes_no_assessment_call_or_partial_write(context):
+    identity = seed_document(context)
+    saved = post(context, identity).json()
+    snapshot = CandidateContext.model_validate(saved["candidate_context"])
+    rubric = evaluation_stage_outputs(context.provider_output)[0]
+    complete_size = estimate_request_input_tokens(
+        instructions=CANDIDATE_ASSESSMENT_INSTRUCTIONS,
+        input_text=f"VALIDATED RUBRIC:\n{rubric.model_dump_json()}\n\nCANDIDATE INFORMATION:\n{snapshot.to_json()}",
+        output_schema=CandidateAssessment,
+    )
+    context.settings.ai_assessment_max_input_tokens = complete_size - 1
+
+    response = post(context, identity, refresh=True)
+
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "AI_ASSESSMENT_INPUT_TOO_LARGE"
+    assert context.client.responses.parse.await_count == 3
+    assert context.client.responses.parse.await_args.kwargs["text_format"] is EvaluationRubric
+    assert count(context) == 1
+    assert post(context, identity).json() == saved
+    assert context.client.responses.parse.await_count == 3
 
 
 @pytest.mark.parametrize("failure, status", [

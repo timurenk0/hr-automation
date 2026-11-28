@@ -15,10 +15,11 @@ from ai.exceptions import (
     AIEvaluationNotFoundError, AIEvaluationProviderError, AIEvaluationRateLimitError,
     AIEvaluationSemanticValidationError, AIEvaluationStructuredOutputError, AIEvaluationTimeoutError,
     AIInvalidCandidateContextError, AIInvalidJobDescriptionError,
+    AIAssessmentInputTooLargeError, AIRubricInputTooLargeError,
 )
 from ai.models import DocumentEvaluation
 from ai.prompts import CANDIDATE_EVALUATION_PROMPT_VERSION
-from ai.provider import AIProviderError, validation_failure_category
+from ai.provider import AIInputBudgetError, AIProviderError, validation_failure_category
 from ai.repository import DocumentEvaluationRepository, hash_source_text
 from ai.schemas import (
     CANDIDATE_EVALUATION_SCHEMA_VERSION, CandidateContext,
@@ -127,6 +128,10 @@ class DocumentAIWorkflow:
         except ApplicationError:
             category = "application"
             raise
+        except AIInputBudgetError as error:
+            category = "input_budget"
+            error_type = AIRubricInputTooLargeError if error.stage == "rubric" else AIAssessmentInputTooLargeError
+            raise error_type() from error
         except AIProviderError as error:
             category, request_id = error.category, error.request_id
             raise _GENERATION_ERRORS[category]() from error

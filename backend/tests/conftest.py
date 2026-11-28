@@ -239,3 +239,19 @@ def evaluation_stage_outputs(evaluation):
         EvaluationRubric.model_construct(criteria=definitions),
         CandidateAssessment.model_construct(assessments=assessments, summary=evaluation.summary),
     )
+
+
+def raw_ai_response(output):
+    """Model the SDK's deferred parse boundary for non-transport unit tests."""
+    import json
+    from types import SimpleNamespace
+
+    body = {"status": "completed", "output": []}
+    if output is not None:
+        body["output"] = [{"type": "message", "status": "completed", "content": [{
+            "type": "output_text", "text": output.model_dump_json(warnings=False),
+        }]}]
+    return SimpleNamespace(
+        content=json.dumps(body).encode(), request_id="req_mock",
+        parse=lambda: SimpleNamespace(output_parsed=output, status="completed"),
+    )

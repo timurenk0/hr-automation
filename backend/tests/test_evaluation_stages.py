@@ -1,6 +1,7 @@
 import asyncio
 from copy import deepcopy
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID
 
@@ -343,7 +344,10 @@ def test_both_stage_schemas_work_with_existing_mocked_openai_structured_output(m
         for definition in [contract["schema"], *contract["schema"]["$defs"].values()]:
             assert definition["additionalProperties"] is False
             assert set(definition["required"]) == set(definition["properties"])
-        return options["post_parser"](raw)
+        return SimpleNamespace(
+            content=raw.model_dump_json().encode(), request_id="req_mock",
+            parse=lambda: options["post_parser"](raw),
+        )
 
     async def run():
         async with AsyncOpenAI(api_key="test-only-key", max_retries=0) as client:
@@ -352,6 +356,7 @@ def test_both_stage_schemas_work_with_existing_mocked_openai_structured_output(m
             try:
                 return await OpenAIProvider(client, "configured-model").generate_structured(
                     instructions="Synthetic stage instructions", input_text="Synthetic input", output_schema=schema,
+                    max_output_tokens=4096,
                 )
             finally:
                 request.assert_awaited_once()

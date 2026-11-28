@@ -108,6 +108,7 @@ def test_settings_reach_direct_and_lazy_generation_dependencies(monkeypatch, cap
     if lazy:
         client = Mock()
         client.responses = SimpleNamespace(parse=provider.generate_structured)
+        client.responses.with_raw_response = SimpleNamespace(parse=client.responses.parse)
         app = FastAPI()
         app.state.openai_client = client
         factory = get_ai_generation_factory(Request({"type": "http", "app": app}), settings)

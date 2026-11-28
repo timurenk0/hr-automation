@@ -9,6 +9,7 @@ from ai.exceptions import (
     AIEvaluationSemanticValidationError, AIEvaluationStructuredOutputError, AIEvaluationTimeoutError,
     AIUnavailableError,
     AIInvalidCandidateContextError, AIInvalidJobDescriptionError,
+    AIAssessmentInputTooLargeError, AIRubricInputTooLargeError,
 )
 from ai.schemas import (
     DocumentEvaluationRead, EvaluateDocumentRequest,
@@ -28,6 +29,7 @@ router = APIRouter(tags=["AI"])
     responses=error_responses(
         PDFNotFoundError, AIInvalidJobDescriptionError, AIInvalidCandidateContextError,
         AIUnavailableError, AIEvaluationTimeoutError, AIEvaluationRateLimitError,
+        AIRubricInputTooLargeError, AIAssessmentInputTooLargeError,
         AIEvaluationProviderError, AIEvaluationStructuredOutputError, AIEvaluationSemanticValidationError,
         PDFDatabaseUnavailableError, PDFPersistenceError,
     ),

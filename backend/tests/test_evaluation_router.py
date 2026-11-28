@@ -17,6 +17,7 @@ from ai.exceptions import (
     AIEvaluationSemanticValidationError, AIEvaluationStructuredOutputError, AIEvaluationTimeoutError,
     AIInvalidCandidateContextError,
     AIInvalidJobDescriptionError, AIUnavailableError,
+    AIAssessmentInputTooLargeError, AIRubricInputTooLargeError,
 )
 from ai.repository import hash_source_text
 from ai.router import router
@@ -128,6 +129,7 @@ def test_invalid_uuids(context, method, document_id, suffix):
     (AIEvaluationProviderError, 502), (AIEvaluationRateLimitError, 429),
     (AIEvaluationStructuredOutputError, 502), (AIEvaluationSemanticValidationError, 502),
     (AIEvaluationTimeoutError, 504), (PDFDatabaseUnavailableError, 503), (PDFPersistenceError, 500),
+    (AIRubricInputTooLargeError, 413), (AIAssessmentInputTooLargeError, 413),
 ])
 def test_post_application_error_mapping(context, error, status):
     context.workflow.evaluate_document.side_effect = error("secret-internal-details")
@@ -192,7 +194,7 @@ def test_new_endpoints_and_existing_routes_registered_in_openapi():
 
     schema = app.openapi()
     base = schema["paths"]["/api/pdf/{document_id}/evaluations"]
-    assert {"429", "502", "504"} <= set(base["post"]["responses"])
+    assert {"413", "429", "502", "504"} <= set(base["post"]["responses"])
     assert base["post"]["operationId"] == "evaluate_pdf_candidate"
     assert base["get"]["operationId"] == "list_pdf_evaluations"
     detail = schema["paths"]["/api/pdf/{document_id}/evaluations/{evaluation_id}"]["get"]
