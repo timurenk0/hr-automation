@@ -11,6 +11,7 @@ from ai.context import prepare_candidate_context
 from ai.repository import hash_source_text
 from ai.schemas import CandidateContext, CandidateEvaluation, CandidateScrapedProfile, ScrapedProfileFreshness
 from ai.service import AIService
+from tests.conftest import evaluation_stage_outputs
 
 
 def source(number, url, data, provider=None):
@@ -206,9 +207,9 @@ def test_service_quotes_reference_selected_evidence_with_original_source_id(numb
     raw = representative_context()
     before = raw.to_json()
     provider = Mock()
-    provider.generate_structured = AsyncMock(return_value=evaluation(UUID(int=number) if number else None, quote))
+    provider.generate_structured = AsyncMock(side_effect=evaluation_stage_outputs(evaluation(UUID(int=number) if number else None, quote)))
     assert asyncio.run(AIService(provider).evaluate_candidate("Python developer", raw)).score == 100
-    provider.generate_structured.assert_awaited_once()
+    assert provider.generate_structured.await_count == 2
     serialized = provider.generate_structured.call_args.kwargs["input_text"].split("CANDIDATE INFORMATION:\n", 1)[1]
     assert serialized == prepare_candidate_context(raw).to_json()
     assert json.loads(serialized) == prepare_candidate_context(raw).model_dump(mode="json")
@@ -221,10 +222,10 @@ def test_service_quotes_reference_selected_evidence_with_original_source_id(numb
 ])
 def test_original_only_quotes_wrong_sources_and_job_requirements_are_not_candidate_evidence(link_id, quote):
     provider = Mock()
-    provider.generate_structured = AsyncMock(return_value=evaluation(link_id, quote))
+    provider.generate_structured = AsyncMock(side_effect=evaluation_stage_outputs(evaluation(link_id, quote)))
     with pytest.raises(ValueError, match="does not match"):
         asyncio.run(AIService(provider).evaluate_candidate("Python developer, Kubernetes expert", representative_context()))
-    provider.generate_structured.assert_awaited_once()
+    assert provider.generate_structured.await_count == 2
     assert "SYNTHETIC_CONTACT" not in provider.generate_structured.call_args.kwargs["input_text"]
 
 

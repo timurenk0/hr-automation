@@ -9,12 +9,13 @@ from pydantic import SecretStr
 import pytest
 
 from ai.dependencies import get_ai_service
-from ai.schemas import CandidateContext, CandidateEvaluation, ScoredCandidateEvaluation
+from ai.schemas import CandidateAssessment, CandidateContext, CandidateEvaluation, EvaluationRubric, ScoredCandidateEvaluation
 from ai.service import AIService
 from core import lifespan as lifecycle
 from core.config import Settings, get_settings
 from core.exception_handlers import register_exception_handlers
 from tests.test_evaluation_repository import evaluation
+from tests.conftest import evaluation_stage_outputs
 
 
 @pytest.mark.parametrize("configured", [True, False])
@@ -29,7 +30,7 @@ def test_fastapi_resolves_existing_ai_dependencies_and_optional_client(monkeypat
     client = Mock()
     client.close = AsyncMock()
     client.responses = SimpleNamespace(parse=AsyncMock(
-        return_value=SimpleNamespace(output_parsed=expected),
+        side_effect=[SimpleNamespace(output_parsed=item) for item in evaluation_stage_outputs(expected)],
     ))
     factory, engine = Mock(return_value=client), Mock()
     monkeypatch.setattr(lifecycle, "get_settings", lambda: settings)
@@ -54,12 +55,15 @@ def test_fastapi_resolves_existing_ai_dependencies_and_optional_client(monkeypat
         assert response.status_code == 200
         assert response.json() == evaluation.model_dump(mode="json")
         factory.assert_called_once_with(api_key="test-only-key", max_retries=settings.ai_max_retries)
-        client.responses.parse.assert_awaited_once()
+        assert client.responses.parse.await_count == 2
         assert client.responses.parse.await_args.kwargs["model"] == "configured-model"
-        assert client.responses.parse.await_args.kwargs["input"] == (
-            f"JOB DESCRIPTION:\nPython developer\n\nCANDIDATE INFORMATION:\n{candidate.to_json()}"
+        first, second = [call.kwargs for call in client.responses.parse.await_args_list]
+        assert first["input"] == "JOB DESCRIPTION:\nPython developer"
+        assert first["text_format"] is EvaluationRubric
+        assert second["input"] == (
+            f"VALIDATED RUBRIC:\n{evaluation_stage_outputs(expected)[0].model_dump_json()}\n\nCANDIDATE INFORMATION:\n{candidate.to_json()}"
         )
-        assert client.responses.parse.await_args.kwargs["text_format"] is CandidateEvaluation
+        assert second["text_format"] is CandidateAssessment
         client.close.assert_awaited_once_with()
     else:
         assert response.status_code == 503

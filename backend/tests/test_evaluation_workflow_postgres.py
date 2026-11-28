@@ -19,10 +19,12 @@ from sqlalchemy.orm import Session
 
 from ai.dependencies import get_ai_session_factory, get_document_ai_workflow
 from ai.models import DocumentAIAnalysis, DocumentEvaluation
-from ai.prompts import CANDIDATE_EVALUATION_INSTRUCTIONS, CANDIDATE_EVALUATION_PROMPT_VERSION
+from ai.prompts import (
+    CANDIDATE_ASSESSMENT_INSTRUCTIONS, CANDIDATE_EVALUATION_PROMPT_VERSION, RUBRIC_GENERATION_INSTRUCTIONS,
+)
 from ai.repository import hash_source_text
 from ai.router import router
-from ai.schemas import CandidateContext, CandidateEvaluation
+from ai.schemas import CandidateAssessment, CandidateContext, CandidateEvaluation, EvaluationRubric
 from ai.workflow import DocumentAIWorkflow
 from core.config import Settings, get_settings
 from core import lifespan as lifecycle
@@ -32,6 +34,7 @@ from pdf.models import PDFDocument, PDFLink
 from scraper.models import ScrapeResult
 from scraper.repository import ScrapeResultRepository
 from scraper.dependencies import get_scrape_session_factory
+from tests.conftest import evaluation_stage_outputs
 
 
 @pytest.fixture
@@ -42,7 +45,7 @@ def context(migrated_postgres_engine, monkeypatch):
     state = SimpleNamespace(
         engine=migrated_postgres_engine, app=app, sessions=[], failure=None, commit_failure=None,
         provider_output=generated(), loop_thread=None,
-        during_generation=None,
+        during_generation=None, failure_stage=None, stage_overrides={},
     )
     state.settings = Settings(
         database_url="postgresql+psycopg://test:test@invalid/test",
@@ -95,9 +98,16 @@ def context(migrated_postgres_engine, monkeypatch):
         await asyncio.sleep(0)
         if state.during_generation is not None:
             state.during_generation()
-        if state.failure is not None:
+        if state.failure is not None and state.failure_stage in {None, kwargs["text_format"]}:
             raise state.failure
-        return SimpleNamespace(output_parsed=state.provider_output)
+        if kwargs["text_format"] in state.stage_overrides:
+            output = state.stage_overrides[kwargs["text_format"]]
+        elif state.provider_output is None:
+            output = None
+        else:
+            rubric, assessment = evaluation_stage_outputs(state.provider_output)
+            output = rubric if kwargs["text_format"] is EvaluationRubric else assessment
+        return SimpleNamespace(output_parsed=output)
 
     state.client = Mock(spec=AsyncOpenAI)
     state.client.close = AsyncMock()
@@ -220,10 +230,14 @@ def test_upload_evaluate_cache_refresh_and_restart_read(
     assert first["prompt_version"] == CANDIDATE_EVALUATION_PROMPT_VERSION
     assert first["schema_version"] == "1"
     assert first["created_at"].endswith("Z")
-    context.client.responses.parse.assert_awaited_once()
+    assert context.client.responses.parse.await_count == 2
+    rubric_call = context.client.responses.parse.await_args_list[0].kwargs
+    assert rubric_call["instructions"] == RUBRIC_GENERATION_INSTRUCTIONS
+    assert rubric_call["text_format"] is EvaluationRubric
+    assert rubric_call["input"] == "JOB DESCRIPTION:\nPython developer"
     arguments = context.client.responses.parse.await_args.kwargs
-    assert arguments["instructions"] == CANDIDATE_EVALUATION_INSTRUCTIONS
-    assert arguments["text_format"] is CandidateEvaluation
+    assert arguments["instructions"] == CANDIDATE_ASSESSMENT_INSTRUCTIONS
+    assert arguments["text_format"] is CandidateAssessment
     assert json.loads(arguments["input"].split("CANDIDATE INFORMATION:\n", 1)[1]) == first["candidate_context"]
     assert hash_source_text(arguments["input"].split("CANDIDATE INFORMATION:\n", 1)[1]) == first["context_hash"]
     phases = context.sessions[before:]
@@ -233,7 +247,7 @@ def test_upload_evaluate_cache_refresh_and_restart_read(
     assert all(session.closed and session.owner != context.loop_thread for session in phases)
 
     assert post(context, identity).json() == first
-    assert context.client.responses.parse.await_count == 1
+    assert context.client.responses.parse.await_count == 2
     context.provider_output = generated(status="partial")
     refreshed = post(context, identity, refresh=True)
     assert refreshed.status_code == 200, refreshed.text
@@ -242,7 +256,7 @@ def test_upload_evaluate_cache_refresh_and_restart_read(
     assert second["result"]["score"] == 50
     assert count(context) == 2
     assert post(context, identity).json() == second
-    assert context.client.responses.parse.await_count == 2
+    assert context.client.responses.parse.await_count == 4
 
     fresh = FastAPI()
     fresh.state.openai_client = None
@@ -254,7 +268,7 @@ def test_upload_evaluate_cache_refresh_and_restart_read(
         assert http.get(f"/api/pdf/{identity}/evaluations").json() == [second, first]
         assert http.get(f"/api/pdf/{identity}/evaluations/{first['id']}").json() == first
         assert http.post(f"/api/pdf/{identity}/evaluations", json={"job_description": "Python developer"}).json() == second
-    assert context.client.responses.parse.await_count == 2
+    assert context.client.responses.parse.await_count == 4
     assert context.http.get(f"/api/pdf/{identity}").status_code == 200
     context.app.dependency_overrides[get_scrape_session_factory] = lambda: context.factory
     assert context.http.get(f"/api/pdf/{identity}/scrape").status_code == 200
@@ -273,11 +287,12 @@ def test_missing_credentials_only_affect_cache_misses(context):
         assert response.status_code == 503
         assert response.json()["error"]["code"] == "AI_UNAVAILABLE"
     assert count(context) == 1
-    context.client.responses.parse.assert_awaited_once()
+    assert context.client.responses.parse.await_count == 2
 
 
+@pytest.mark.parametrize("old_prompt_version", ["1", "2"])
 def test_historical_full_snapshot_and_evidence_stay_readable_without_reusing_old_cache(
-    context, github_profile_payload, linkedin_payload,
+    context, github_profile_payload, linkedin_payload, old_prompt_version,
 ):
     from ai.context import CandidateContextBuilder
     from ai.repository import DocumentEvaluationRepository
@@ -286,14 +301,15 @@ def test_historical_full_snapshot_and_evidence_stay_readable_without_reusing_old
     identity = seed_document(context)
     ids = seed_sources(context, identity, github_profile_payload, linkedin_payload)
     historical_context = CandidateContextBuilder(context.factory).build(identity)
-    for profile, payload in zip(historical_context.scraped_profiles, [github_profile_payload, linkedin_payload]):
-        profile.data = deepcopy(payload)
+    if old_prompt_version == "1":
+        for profile, payload in zip(historical_context.scraped_profiles, [github_profile_payload, linkedin_payload]):
+            profile.data = deepcopy(payload)
     # Old evaluations may cite a field intentionally omitted by the new policy.
-    historical_result = score_evaluation(generated("Alice", link_id=ids[1]))
+    historical_result = score_evaluation(generated("Alice" if old_prompt_version == "1" else "Python", link_id=ids[1]))
     with Session(context.engine) as session:
         saved = DocumentEvaluationRepository(session).create(
             identity, job_description="Python developer", candidate_context=historical_context,
-            result=historical_result, model_name="test-model", prompt_version="1", schema_version="1",
+            result=historical_result, model_name="test-model", prompt_version=old_prompt_version, schema_version="1",
         )
         old_id = saved.id
         old_hash = saved.context_hash
@@ -303,9 +319,9 @@ def test_historical_full_snapshot_and_evidence_stay_readable_without_reusing_old
     assert response.status_code == 200, response.text
     current = response.json()
     assert current["id"] != str(old_id)
-    assert current["prompt_version"] == "2"
+    assert current["prompt_version"] == "3"
     assert "firstName" not in current["candidate_context"]["scraped_profiles"][1]["data"]
-    context.client.responses.parse.assert_awaited_once()
+    assert context.client.responses.parse.await_count == 2
     assert count(context) == 2
 
     context.app.state.openai_client = None
@@ -316,12 +332,12 @@ def test_historical_full_snapshot_and_evidence_stay_readable_without_reusing_old
     assert historical["candidate_context"] == historical_context.model_dump(mode="json")
     assert historical["context_hash"] == old_hash
     assert historical["result"] == historical_result.model_dump(mode="json")
-    assert historical["prompt_version"] == "1"
+    assert historical["prompt_version"] == old_prompt_version
     assert context.http.get(f"/api/pdf/{identity}/evaluations").json() == [current, historical]
     with Session(context.engine) as session:
         saved = session.get(DocumentEvaluation, old_id)
         assert saved is not None and saved.candidate_context == historical_context.model_dump(mode="json")
-    context.client.responses.parse.assert_awaited_once()
+    assert context.client.responses.parse.await_count == 2
 
 
 def test_cache_uses_selected_evidence_and_model_input_matches_stored_snapshot(
@@ -338,7 +354,7 @@ def test_cache_uses_selected_evidence_and_model_input_matches_stored_snapshot(
         session.execute(sa.update(ScrapeResult).where(ScrapeResult.link_id == ids[0]).values(data=changed))
         session.commit()
     assert post(context, identity).json() == first
-    context.client.responses.parse.assert_awaited_once()
+    assert context.client.responses.parse.await_count == 2
 
     changed["profile"]["user"]["bio"] = "Python and PostgreSQL developer"
     with Session(context.engine) as session:
@@ -353,7 +369,7 @@ def test_cache_uses_selected_evidence_and_model_input_matches_stored_snapshot(
     assert hash_source_text(model_json) == current["context_hash"]
     assert json.loads(model_json) == current["candidate_context"]
     assert current["candidate_context"]["scraped_profiles"][0]["data"]["profile"]["user"]["bio"] == changed["profile"]["user"]["bio"]
-    assert context.client.responses.parse.await_count == 2
+    assert context.client.responses.parse.await_count == 4
     assert count(context) == 2
 
 
@@ -364,13 +380,14 @@ def test_quote_from_omitted_source_data_cannot_create_a_persisted_evaluation(
     ids = seed_sources(context, identity, github_profile_payload, {
         **linkedin_payload, "phone": "SYNTHETIC_CONTACT",
     })
-    context.provider_output = generated("SYNTHETIC_CONTACT", link_id=ids[1])
+    context.provider_output = generated(link_id=ids[1])
+    context.provider_output.criteria[0].evidence[0].quote = "SYNTHETIC_CONTACT"
     response = post(context, identity)
     assert response.status_code == 502
     assert response.json()["error"]["code"] == "AI_EVALUATION_GENERATION_FAILED"
     assert count(context) == 0
     assert all("commit" not in session.operations for session in context.sessions)
-    context.client.responses.parse.assert_awaited_once()
+    assert context.client.responses.parse.await_count == 2
     assert "SYNTHETIC_CONTACT" not in context.client.responses.parse.await_args.kwargs["input"]
 
 
@@ -411,7 +428,7 @@ def test_cache_invalidates_changed_input_or_version(context, change, github_prof
     assert second.status_code == 200, second.text
     assert second.json()["id"] != first["id"]
     assert count(context) == 2
-    assert context.client.responses.parse.await_count == 2
+    assert context.client.responses.parse.await_count == 4
 
 
 def test_unknown_assessment_persists_null_score_and_coverage(context):
@@ -446,7 +463,7 @@ def test_failed_regeneration_preserves_history_and_has_no_partial_writes(context
     assert context.http.get(f"/api/pdf/{identity}/evaluations").json() == [saved]
     assert post(context, identity).json() == saved
     assert count(context) == 1
-    assert context.client.responses.parse.await_count == 2
+    assert context.client.responses.parse.await_count == (4 if failure == "evidence" else 3)
 
 
 @pytest.mark.parametrize("failure, status", [
@@ -485,7 +502,7 @@ def test_gets_are_read_only_and_do_not_rebuild_changed_context(context):
         event.remove(context.engine, "before_cursor_execute", record)
     assert statements and all(statement.lstrip().upper().startswith("SELECT") for statement in statements)
     assert all("commit" not in session.operations for session in context.sessions[-2:])
-    context.client.responses.parse.assert_awaited_once()
+    assert context.client.responses.parse.await_count == 2
 
 
 def test_missing_documents_evaluations_and_cross_document_access(context):
@@ -503,7 +520,7 @@ def test_missing_documents_evaluations_and_cross_document_access(context):
                      context.http.get(f"/api/pdf/{missing}/evaluations/{uuid4()}")]:
         assert response.status_code == 404
         assert response.json()["error"]["code"] == "PDF_NOT_FOUND"
-    context.client.responses.parse.assert_awaited_once()
+    assert context.client.responses.parse.await_count == 2
 
 
 def test_empty_pdf_rejected_but_cached_profile_only_input_is_valid(context, github_profile_payload, linkedin_payload):
@@ -529,24 +546,26 @@ def test_normalized_pdf_and_job_whitespace_reuse_cached_evaluation(context):
         ))
         session.commit()
     assert post(context, identity, job="\n Python developer \t").json() == saved
-    context.client.responses.parse.assert_awaited_once()
+    assert context.client.responses.parse.await_count == 2
     assert count(context) == 1
 
 
 @pytest.mark.parametrize("malformed", [False, True])
-def test_first_generation_failure_creates_no_evaluation(context, malformed):
+@pytest.mark.parametrize("stage", [EvaluationRubric, CandidateAssessment])
+def test_first_generation_failure_creates_no_evaluation(context, malformed, stage):
     identity = seed_document(context)
     if malformed:
-        context.provider_output = None
+        context.stage_overrides[stage] = None
     else:
         context.failure = RuntimeError("test-secret")
+        context.failure_stage = stage
     response = post(context, identity)
     assert response.status_code == 502
     assert response.json()["error"]["code"] == "AI_EVALUATION_GENERATION_FAILED"
     assert count(context) == 0
     assert context.http.get(f"/api/pdf/{identity}/evaluations").json() == []
     assert all("commit" not in session.operations for session in context.sessions)
-    context.client.responses.parse.assert_awaited_once()
+    assert context.client.responses.parse.await_count == (1 if stage is EvaluationRubric else 2)
 
 
 def test_failure_after_repository_flush_rolls_back_entire_evaluation(context, monkeypatch):
@@ -565,7 +584,7 @@ def test_failure_after_repository_flush_rolls_back_entire_evaluation(context, mo
     assert response.json()["error"]["code"] == "PDF_PERSISTENCE_FAILED"
     assert "rollback" in context.sessions[-1].operations
     assert count(context) == 0
-    context.client.responses.parse.assert_awaited_once()
+    assert context.client.responses.parse.await_count == 2
 
 
 def test_document_deleted_during_generation_prevents_partial_evaluation(context):
@@ -584,12 +603,14 @@ def test_document_deleted_during_generation_prevents_partial_evaluation(context)
     assert "rollback" in context.sessions[-1].operations
 
 
-def test_cancelled_evaluation_propagates_without_persistence(context):
+@pytest.mark.parametrize("stage", [EvaluationRubric, CandidateAssessment])
+def test_cancelled_evaluation_propagates_without_persistence(context, stage):
     from ai.adapters.openai import OpenAIProvider
     from ai.service import AIService
 
     identity = seed_document(context)
     context.failure = asyncio.CancelledError()
+    context.failure_stage = stage
     workflow = DocumentAIWorkflow(
         context.factory, lambda: AIService(OpenAIProvider(context.client, "test-model")),
         model_name="test-model",
@@ -598,6 +619,7 @@ def test_cancelled_evaluation_propagates_without_persistence(context):
         asyncio.run(workflow.evaluate_document(identity, "Python developer"))
     assert all(session.closed and "commit" not in session.operations for session in context.sessions)
     assert count(context) == 0
+    assert context.client.responses.parse.await_count == (1 if stage is EvaluationRubric else 2)
 
 
 def test_evaluation_does_not_read_or_modify_historical_cv_analyses(context):
@@ -636,4 +658,4 @@ def test_evaluation_does_not_read_or_modify_historical_cv_analyses(context):
         assert historical.model_name == "historical-model"
         assert historical.prompt_version == "old-prompt"
         assert historical.schema_version == "old-schema"
-    context.client.responses.parse.assert_awaited_once()
+    assert context.client.responses.parse.await_count == 2

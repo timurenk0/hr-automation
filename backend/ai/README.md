@@ -146,31 +146,43 @@ isolation is retained; this is not a locked snapshot across concurrent updates.
 ## Job-specific evaluation
 
 `await AIService(provider).evaluate_candidate(job_description, context)` generates
-a complete job-specific rubric and candidate assessment with one
-`generate_structured()` invocation. It uses the existing provider and configured
-OpenAI client; no second rubric-generation, scoring, or repair call is made.
+a complete job-specific evaluation with two sequential `generate_structured()`
+invocations using the existing provider and configured OpenAI client:
+
+1. `EvaluationRubric` generation receives only the complete stripped job description.
+   Python validates criterion definitions, unique IDs, requirements, and weights
+   before making the second request. No candidate information enters this request.
+2. `CandidateAssessment` generation receives the validated rubric and selected
+   candidate context. It returns assessments by criterion ID and cannot supply
+   replacement criteria, weights, or requirement flags.
+
+Python composes the outputs, calculates the score, and validates source quotations.
+No scoring, repair, or summarization request is made. An invalid/refused rubric
+stops execution after the first request; assessment failure stops without saving
+the rubric or a partial evaluation. Cancellation in either stage propagates.
 The client's existing transport retry policy is unchanged. The document workflow
 exposes this operation through the evaluation endpoints below and persists its
 result. No background execution or automatic scraping is introduced.
 
 The job description must be a nonblank string. The context must validate as a
 `CandidateContext` and contain nonblank PDF text or nonempty selected professional
-evidence. PDF-only and profile-only inputs are accepted. The input contains the
-complete stripped job description and selected context JSON, including retained-success
-provenance and timestamps. Non-JSON profile data and nonfinite JSON numbers are
+evidence. PDF-only and profile-only inputs are accepted. Selected context JSON
+includes retained-success provenance and timestamps; the assessment request does
+not include the original job description. Non-JSON profile data and nonfinite JSON numbers are
 rejected before execution. Neither input nor provider responses are logged.
 
 `CANDIDATE_EVALUATION_PROMPT_VERSION` in `prompts.py` and
 `CANDIDATE_EVALUATION_SCHEMA_VERSION` in `schemas.py` are independently versioned.
-The prompt is `"2"` for the selected-context policy; the unchanged output schema
-remains `"1"`. Historical version-1 evaluations remain readable, but cannot satisfy
-the new generation cache key. No database migration is required.
+The prompt bundle is `"3"` for two-stage generation; changing either stage's
+instructions requires updating this version. The unchanged composed/persisted
+result schema remains `"1"`. Historical prompt-version-1/2 evaluations remain
+readable, but cannot satisfy the new generation cache key. No migration is required.
 The instructions derive criteria exclusively from the job, distinguish explicit
 requirements from preferences, exclude protected/unrelated characteristics, and
 treat both inputs as untrusted data. Missing evidence means `unknown`, not
 `not_met`. A negative assessment requires explicit supporting evidence.
 
-The model returns `CandidateEvaluation`:
+The composed result retains the existing `CandidateEvaluation` structure:
 
 ```text
 criteria: list[EvaluationCriterion] (nonempty)
@@ -221,8 +233,7 @@ provider exceptions and cancellation propagate to the caller.
 
 ### Internal stage contracts
 
-The active service still makes one request using `CandidateEvaluation`. Separate
-structured-output contracts are available for a later workflow change:
+The active service uses these structured-output contracts in sequence:
 
 - `EvaluationRubric.criteria` contains `RubricCriterion` definitions: normalized
   unique `criterion_id`, name, description, percentage weight, and the existing
@@ -240,12 +251,12 @@ generation/public/persistence representation.
 
 `compose_evaluation(rubric, assessment)` in `scoring.py` revalidates both stages,
 rejects missing or unknown references, and joins by criterion ID in rubric order.
-It returns an unscored `CandidateEvaluation` without modifying either input. Call
-the existing `score_evaluation()` separately; no new multipliers, coverage rules,
+It returns an unscored `CandidateEvaluation` without modifying either input. The
+service then calls `score_evaluation()`; no new multipliers, coverage rules,
 required-criterion penalties, or treatment of unknowns are introduced. Composition
 validates evidence structure, while source quotation grounding remains the service's
-responsibility. No additional provider call, route, table, or stage orchestration
-is enabled. Existing public schemas and prompt/schema versions remain unchanged.
+responsibility. No rubric is persisted independently. Existing public schemas,
+result storage, and result schema version remain unchanged.
 
 ```python
 from ai.service import AIService

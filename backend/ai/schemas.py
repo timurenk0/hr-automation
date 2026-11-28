@@ -223,7 +223,7 @@ def validate_rubric_criteria(criteria: Sequence[RubricCriterion]) -> float:
 
 
 class EvaluationRubric(BaseModel):
-    """Internal structured output for job criteria; not yet used by generation."""
+    """Structured output for job-only criterion and weight generation."""
 
     model_config = ConfigDict(extra="forbid")
 

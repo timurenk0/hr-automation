@@ -17,6 +17,7 @@ from ai.service import AIService
 from ai.workflow import DocumentAIWorkflow
 from core.config import Settings
 from core.exception_handlers import register_exception_handlers
+from tests.conftest import evaluation_stage_outputs
 
 
 def candidate():
@@ -54,7 +55,7 @@ def failing_provider(failure):
         output = generated(weight=99)
     elif failure == "evidence":
         output.criteria[0].evidence[0].quote = "PRIVATE_FABRICATED_EVIDENCE"
-    provider.generate_structured = AsyncMock(return_value=output)
+    provider.generate_structured = AsyncMock(side_effect=evaluation_stage_outputs(output))
     return provider
 
 
@@ -79,12 +80,12 @@ def test_diagnostics_are_opt_in_and_do_not_expose_sensitive_values(caplog, failu
     assert messages == ([f"AI development diagnostic: {code}"] if enabled else [])
     assert "PRIVATE_" not in caplog.text
     assert all(record.exc_info is None and record.stack_info is None for record in caplog.records)
-    provider.generate_structured.assert_awaited_once()
+    assert provider.generate_structured.await_count == (2 if failure == "evidence" else 1)
 
 
 def test_success_and_cancellation_do_not_emit_failure_diagnostics(caplog):
     provider = Mock()
-    provider.generate_structured = AsyncMock(return_value=generated())
+    provider.generate_structured = AsyncMock(side_effect=evaluation_stage_outputs(generated()))
     service = AIService(provider, development_diagnostics=True)
     assert asyncio.run(service.evaluate_candidate("Python", candidate())).score == 100
     provider.generate_structured.side_effect = asyncio.CancelledError()
@@ -145,4 +146,4 @@ def test_public_error_contract_and_no_persistence_are_preserved(caplog):
     assert "PRIVATE_" not in caplog.text
     assert "PRIVATE_" not in response.text
     sessions.assert_not_called()
-    provider.generate_structured.assert_awaited_once()
+    assert provider.generate_structured.await_count == 2

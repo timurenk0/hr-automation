@@ -219,3 +219,23 @@ def github_repo_payload():
     return {"mentioned_repo": {
         "languages": {"Python": 1234}, "topics": ["api"], "readme": "# Project",
     }}
+
+
+def evaluation_stage_outputs(evaluation):
+    """Split existing combined fixtures into provider outputs for the two stages.
+
+    Root validation is bypassed deliberately: malformed total/duplicate/empty
+    rubric fixtures must reach the service so its validation boundary is tested.
+    """
+    from ai.schemas import CandidateAssessment, CriterionAssessment, EvaluationRubric, RubricCriterion
+
+    definitions = [RubricCriterion.model_validate(item.model_dump(include={
+        "criterion_id", "name", "description", "weight", "required",
+    })) for item in evaluation.criteria]
+    assessments = [CriterionAssessment.model_validate(item.model_dump(include={
+        "criterion_id", "status", "evidence", "explanation",
+    })) for item in evaluation.criteria]
+    return (
+        EvaluationRubric.model_construct(criteria=definitions),
+        CandidateAssessment.model_construct(assessments=assessments, summary=evaluation.summary),
+    )

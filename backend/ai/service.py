@@ -4,10 +4,10 @@ from typing import Literal
 from pydantic import ValidationError
 
 from ai.context import prepare_candidate_context
-from ai.provider import AIProvider
-from ai.prompts import CANDIDATE_EVALUATION_INSTRUCTIONS
-from ai.schemas import CandidateContext, CandidateEvaluation, ScoredCandidateEvaluation
-from ai.scoring import EvaluationRubricError, score_evaluation
+from ai.provider import AIProvider, OutputT
+from ai.prompts import CANDIDATE_ASSESSMENT_INSTRUCTIONS, RUBRIC_GENERATION_INSTRUCTIONS
+from ai.schemas import CandidateAssessment, CandidateContext, EvaluationRubric, ScoredCandidateEvaluation
+from ai.scoring import EvaluationRubricError, compose_evaluation, score_evaluation
 
 
 logger = logging.getLogger(__name__)
@@ -32,10 +32,35 @@ class AIService:
         if self._development_diagnostics:
             logger.warning("AI development diagnostic: %s", code)
 
+    async def _generate_structured(
+        self, *, instructions: str, input_text: str, output_schema: type[OutputT],
+    ) -> OutputT:
+        """Keep provider error propagation and safe diagnostics identical in both stages."""
+        try:
+            return await self._provider.generate_structured(
+                instructions=instructions, input_text=input_text, output_schema=output_schema,
+            )
+        except ValidationError:
+            self._diagnose("evaluation_provider_response_invalid")
+            raise
+        except Exception:
+            self._diagnose("evaluation_provider_failed")
+            raise
+
+    def _diagnose_rubric_validation(self, error: ValidationError) -> None:
+        # Pydantic wraps the shared rubric error. Inspect only its controlled code,
+        # never log validation input or exception messages containing source text.
+        for detail in error.errors(include_input=False):
+            cause = detail.get("ctx", {}).get("error")
+            if isinstance(cause, EvaluationRubricError):
+                self._diagnose(cause.diagnostic_code)
+                return
+        self._diagnose("evaluation_invalid_rubric")
+
     async def evaluate_candidate(
         self, job_description: str, candidate_context: CandidateContext,
     ) -> ScoredCandidateEvaluation:
-        """Generate a rubric once, verify source references, and calculate its score."""
+        """Generate job criteria, assess the candidate, verify evidence, and score."""
         if not isinstance(job_description, str) or not job_description.strip():
             raise ValueError("Job description cannot be empty")
         if not isinstance(candidate_context, CandidateContext):
@@ -49,30 +74,42 @@ class AIService:
             raise ValueError("Candidate context cannot be empty")
 
         context_json = context.to_json()
-        # Development diagnostics identify the failing stage while preserving
-        # the original exception and the workflow's public 502 error contract.
+        # The job-only request cannot tailor criteria or weights to this candidate.
+        rubric_output = await self._generate_structured(
+            instructions=RUBRIC_GENERATION_INSTRUCTIONS,
+            input_text=f"JOB DESCRIPTION:\n{job_description.strip()}",
+            output_schema=EvaluationRubric,
+        )
         try:
-            evaluation = await self._provider.generate_structured(
-                instructions=CANDIDATE_EVALUATION_INSTRUCTIONS,
-                input_text=(
-                    f"JOB DESCRIPTION:\n{job_description.strip()}\n\n"
-                    f"CANDIDATE INFORMATION:\n{context_json}"
-                ),
-                output_schema=CandidateEvaluation,
+            # Revalidate even if a provider returned a constructed or mutated model.
+            rubric = EvaluationRubric.model_validate(
+                rubric_output.model_dump(warnings=False)
+                if isinstance(rubric_output, EvaluationRubric) else rubric_output,
             )
-        except ValidationError:
-            self._diagnose("evaluation_provider_response_invalid")
-            raise
-        except Exception:
-            self._diagnose("evaluation_provider_failed")
+        except ValidationError as error:
+            self._diagnose_rubric_validation(error)
             raise
 
+        # Only validated definitions cross the stage boundary. Assessment output
+        # cannot contain replacement definitions/weights and must cover every ID.
+        assessment_output = await self._generate_structured(
+            instructions=CANDIDATE_ASSESSMENT_INSTRUCTIONS,
+            input_text=(
+                f"VALIDATED RUBRIC:\n{rubric.model_dump_json()}\n\n"
+                f"CANDIDATE INFORMATION:\n{context_json}"
+            ),
+            output_schema=CandidateAssessment,
+        )
         try:
-            result = score_evaluation(evaluation)
+            assessment = CandidateAssessment.model_validate(
+                assessment_output.model_dump(warnings=False)
+                if isinstance(assessment_output, CandidateAssessment) else assessment_output,
+            )
+            result = score_evaluation(compose_evaluation(rubric, assessment))
         except EvaluationRubricError as error:
             self._diagnose(error.diagnostic_code)
             raise
-        except ValidationError:
+        except ValueError:
             self._diagnose("evaluation_invalid_rubric")
             raise
         profiles = {profile.link_id: profile for profile in context.scraped_profiles}

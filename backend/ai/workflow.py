@@ -87,7 +87,7 @@ class DocumentAIWorkflow:
                 return cached
 
         # Resolve the shared client lazily, after all read sessions have closed.
-        # AIService owns generation, evidence validation, and deterministic scoring.
+        # AIService owns both generation stages, evidence validation, and scoring.
         try:
             result = await self._generation().evaluate_candidate(job_description, context)
             result = ScoredCandidateEvaluation.model_validate(result)

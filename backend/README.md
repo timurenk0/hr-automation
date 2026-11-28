@@ -18,7 +18,7 @@ the Docker image.
   See [AI workflow and persistence](ai/README.md) for metadata and transaction rules.
 - A read-only candidate-context builder combines PDF text and cached GitHub/LinkedIn
   payloads with source provenance. Job-evaluation endpoints use that context,
-  generate criteria and assessments in one AI invocation, calculate scores in
+  generate job criteria and candidate assessments in two sequential AI requests, calculate scores in
   Python, and persist the evaluation and input snapshot. See the
   [evaluation API](ai/README.md#evaluation-http-workflow) for request and cache semantics.
 
@@ -207,8 +207,9 @@ fails. AI workflow dependencies defer generation service construction until a
 cache miss or refresh, allowing saved evaluations to be read without credentials.
 
 `AIService.evaluate_candidate(job_description, context)` generates job-specific
-criteria, weights, assessments, evidence, and a summary in one provider invocation.
-Python validates the rubric and calculates the score and assessment coverage.
+criteria and weights from the job alone, then assesses candidate evidence against
+the validated rubric in a second provider invocation. Python composes the outputs,
+validates source quotations, and calculates the score and assessment coverage.
 `DocumentAIWorkflow` builds candidate context from saved PDF text and eligible
 cached GitHub/LinkedIn payloads, checks the versioned cache, and persists the scored
 result and input snapshot. Professional provider fields are selected before
