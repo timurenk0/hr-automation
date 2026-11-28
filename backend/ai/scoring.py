@@ -1,25 +1,35 @@
 """Validate generated rubrics and calculate scores without model arithmetic."""
 
 import math
-from typing import Literal
 
-from ai.schemas import CandidateEvaluation, ScoredCandidateEvaluation
+from ai.schemas import (
+    CandidateAssessment, CandidateEvaluation, EvaluationCriterion, EvaluationRubric,
+    ScoredCandidateEvaluation, validate_rubric_criteria,
+)
+# Preserve existing imports used by service diagnostics and scoring consumers.
+from ai.schemas import EvaluationRubricError as EvaluationRubricError
+from ai.schemas import WEIGHT_SUM_TOLERANCE as WEIGHT_SUM_TOLERANCE
 
 
-WEIGHT_SUM_TOLERANCE = 1e-6
+def compose_evaluation(
+    rubric: EvaluationRubric, assessment: CandidateAssessment,
+) -> CandidateEvaluation:
+    """Join validated stages by ID in rubric order, without generating or scoring."""
+    # Revalidate mutated/model_construct outputs just as score_evaluation does.
+    rubric = EvaluationRubric.model_validate(rubric.model_dump(warnings=False))
+    assessment = CandidateAssessment.model_validate(assessment.model_dump(warnings=False))
+    definitions = {criterion.criterion_id for criterion in rubric.criteria}
+    assessments = {item.criterion_id: item for item in assessment.assessments}
+    if assessments.keys() - definitions:
+        raise ValueError("Assessment references unknown criterion IDs")
+    if definitions - assessments.keys():
+        raise ValueError("Assessment is missing rubric criterion IDs")
 
-
-class EvaluationRubricError(ValueError):
-    """Keep a controlled diagnostic reason separate from the rejected model output."""
-
-    diagnostic_code: Literal["evaluation_duplicate_criterion_id", "evaluation_invalid_weight_total"]
-
-    def __init__(
-        self, message: str, *,
-        diagnostic_code: Literal["evaluation_duplicate_criterion_id", "evaluation_invalid_weight_total"],
-    ):
-        super().__init__(message)
-        self.diagnostic_code = diagnostic_code
+    criteria = [EvaluationCriterion(
+        **criterion.model_dump(),
+        **assessments[criterion.criterion_id].model_dump(exclude={"criterion_id"}),
+    ) for criterion in rubric.criteria]
+    return CandidateEvaluation(criteria=criteria, summary=assessment.summary)
 
 
 def score_evaluation(evaluation: CandidateEvaluation) -> ScoredCandidateEvaluation:
@@ -31,17 +41,7 @@ def score_evaluation(evaluation: CandidateEvaluation) -> ScoredCandidateEvaluati
         if isinstance(evaluation, CandidateEvaluation) else evaluation
     )
     validated = CandidateEvaluation.model_validate(payload)
-    identifiers = [criterion.criterion_id for criterion in validated.criteria]
-    if len(identifiers) != len(set(identifiers)):
-        raise EvaluationRubricError(
-            "Criterion IDs must be unique", diagnostic_code="evaluation_duplicate_criterion_id",
-        )
-
-    total_weight = math.fsum(criterion.weight for criterion in validated.criteria)
-    if not math.isclose(total_weight, 100.0, rel_tol=0, abs_tol=WEIGHT_SUM_TOLERANCE):
-        raise EvaluationRubricError(
-            "Criterion weights must total 100", diagnostic_code="evaluation_invalid_weight_total",
-        )
+    total_weight = validate_rubric_criteria(validated.criteria)
 
     # Only these fixed multipliers participate in scoring. Unknown is excluded
     # from coverage and suppresses the score even when its weight is zero.

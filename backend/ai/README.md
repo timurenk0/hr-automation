@@ -219,6 +219,34 @@ coverage, formulas, and other extra fields, so model arithmetic cannot override
 the calculation. Invalid output fails without another generation attempt;
 provider exceptions and cancellation propagate to the caller.
 
+### Internal stage contracts
+
+The active service still makes one request using `CandidateEvaluation`. Separate
+structured-output contracts are available for a later workflow change:
+
+- `EvaluationRubric.criteria` contains `RubricCriterion` definitions: normalized
+  unique `criterion_id`, name, description, percentage weight, and the existing
+  strict `required` boolean (mandatory versus preferred). Weights remain finite
+  numbers in 0–100, totaling 100 with the same absolute `1e-6` tolerance.
+- `CandidateAssessment.assessments` contains `CriterionAssessment` references:
+  criterion ID, existing status, evidence, and explanation. Its summary is required.
+  Known assessments require evidence; unknown assessments may have none. References
+  must be unique, including after surrounding whitespace is stripped.
+
+Both schemas forbid extra fields and reuse the existing text, evidence, and status
+validation. The assessment cannot supply weights, definitions, or calculated scores.
+`EvaluationCriterion` combines the shared components into the unchanged flat
+generation/public/persistence representation.
+
+`compose_evaluation(rubric, assessment)` in `scoring.py` revalidates both stages,
+rejects missing or unknown references, and joins by criterion ID in rubric order.
+It returns an unscored `CandidateEvaluation` without modifying either input. Call
+the existing `score_evaluation()` separately; no new multipliers, coverage rules,
+required-criterion penalties, or treatment of unknowns are introduced. Composition
+validates evidence structure, while source quotation grounding remains the service's
+responsibility. No additional provider call, route, table, or stage orchestration
+is enabled. Existing public schemas and prompt/schema versions remain unchanged.
+
 ```python
 from ai.service import AIService
 

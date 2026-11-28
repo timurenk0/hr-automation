@@ -1,9 +1,11 @@
+from collections.abc import Sequence
 import json
-from typing import Any, Literal
+import math
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import (
-    AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator,
+    AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator,
 )
 
 #       _________
@@ -143,30 +145,119 @@ class EvaluationEvidence(BaseModel):
         return self
 
 
-class EvaluationCriterion(BaseModel):
+def _strip_criterion_text(value: str) -> str:
+    value = value.strip()
+    if not value:
+        raise ValueError("Criterion text cannot be blank")
+    return value
+
+
+_CriterionText = Annotated[str, Field(min_length=1), AfterValidator(_strip_criterion_text)]
+
+
+class RubricCriterion(BaseModel):
+    """Job-derived criterion definition, without any candidate assessment."""
+
     model_config = ConfigDict(extra="forbid")
 
-    criterion_id: str = Field(min_length=1)
-    name: str = Field(min_length=1)
-    description: str = Field(min_length=1)
+    criterion_id: _CriterionText
+    name: _CriterionText
+    description: _CriterionText
     weight: float = Field(ge=0, le=100, allow_inf_nan=False, strict=True)
     required: bool = Field(strict=True)
+
+
+class CriterionAssessment(BaseModel):
+    """Candidate evidence for one rubric criterion, referenced by criterion ID."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    criterion_id: _CriterionText
     status: AssessmentStatus
     evidence: list[EvaluationEvidence]
-    explanation: str = Field(min_length=1)
-
-    @field_validator("criterion_id", "name", "description", "explanation")
-    @classmethod
-    def strip_required_text(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("Criterion text cannot be blank")
-        return value
+    explanation: _CriterionText
 
     @model_validator(mode="after")
-    def require_evidence_for_known_assessment(self) -> "EvaluationCriterion":
+    def require_evidence_for_known_assessment(self) -> "CriterionAssessment":
         if self.status != "unknown" and not self.evidence:
             raise ValueError("A known assessment requires supporting evidence")
+        return self
+
+
+class EvaluationCriterion(CriterionAssessment, RubricCriterion):
+    # Keep the existing flat generated/persisted/public criterion contract while
+    # sharing definition and assessment validators with the separate stage schemas.
+    pass
+
+
+WEIGHT_SUM_TOLERANCE = 1e-6
+
+# left the rubric error here intentionally, for easier readability. 
+
+class EvaluationRubricError(ValueError):
+    """Keep a controlled diagnostic reason separate from the rejected model output."""
+
+    diagnostic_code: Literal["evaluation_duplicate_criterion_id", "evaluation_invalid_weight_total"]
+
+    def __init__(
+        self, message: str, *,
+        diagnostic_code: Literal["evaluation_duplicate_criterion_id", "evaluation_invalid_weight_total"],
+    ):
+        super().__init__(message)
+        self.diagnostic_code = diagnostic_code
+
+
+def validate_rubric_criteria(criteria: Sequence[RubricCriterion]) -> float:
+    """Check normalized IDs and the existing weight-total rule after field validation."""
+    identifiers = [criterion.criterion_id for criterion in criteria]
+    if len(identifiers) != len(set(identifiers)):
+        raise EvaluationRubricError(
+            "Criterion IDs must be unique", diagnostic_code="evaluation_duplicate_criterion_id",
+        )
+    total_weight = math.fsum(criterion.weight for criterion in criteria)
+    if not math.isclose(total_weight, 100.0, rel_tol=0, abs_tol=WEIGHT_SUM_TOLERANCE):
+        raise EvaluationRubricError(
+            "Criterion weights must total 100", diagnostic_code="evaluation_invalid_weight_total",
+        )
+    return total_weight
+
+
+class EvaluationRubric(BaseModel):
+    """Internal structured output for job criteria; not yet used by generation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    criteria: list[RubricCriterion] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_criteria(self) -> "EvaluationRubric":
+        validate_rubric_criteria(self.criteria)
+        return self
+
+
+def _strip_evaluation_summary(value: str) -> str:
+    value = value.strip()
+    if not value:
+        raise ValueError("Evaluation summary cannot be blank")
+    return value
+
+
+_EvaluationSummary = Annotated[str, Field(min_length=1), AfterValidator(_strip_evaluation_summary)]
+
+
+class CandidateAssessment(BaseModel):
+    """Internal structured output containing assessments, without rubric definitions."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    assessments: list[CriterionAssessment] = Field(min_length=1)
+    summary: _EvaluationSummary
+
+    @model_validator(mode="after")
+    def require_unique_references(self) -> "CandidateAssessment":
+        identifiers = [assessment.criterion_id for assessment in self.assessments]
+        if len(identifiers) != len(set(identifiers)):
+            raise ValueError("Assessment criterion IDs must be unique")
         return self
 
 
@@ -176,15 +267,7 @@ class CandidateEvaluation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     criteria: list[EvaluationCriterion] = Field(min_length=1)
-    summary: str = Field(min_length=1)
-
-    @field_validator("summary")
-    @classmethod
-    def strip_summary(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("Evaluation summary cannot be blank")
-        return value
+    summary: _EvaluationSummary
 
 
 class ScoredCandidateEvaluation(CandidateEvaluation):
