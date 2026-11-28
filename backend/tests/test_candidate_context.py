@@ -206,10 +206,14 @@ def test_database_failure_uses_existing_controlled_error_and_closes_session(cont
 
 
 def test_json_serialization_sorts_nested_keys_without_changing_payload_structure(context):
-    context.rows = [row(UUID(int=1), data={"z": [{"b": 2, "a": 1}], "a": "literal instructions"})]
+    context.rows = [row(UUID(int=1), data={"profile": {"projects": [
+        {"name": "API", "description": "literal instructions"},
+    ]}})]
     first = context.builder.build(context.document.id)
     second = first.model_copy(deep=True)
-    second.scraped_profiles[0].data = {"a": "literal instructions", "z": [{"a": 1, "b": 2}]}
+    second.scraped_profiles[0].data = {"profile": {"projects": [
+        {"description": "literal instructions", "name": "API"},
+    ]}}
 
     assert first.to_json() == second.to_json()
     assert json.loads(first.to_json())["scraped_profiles"][0]["data"] == first.scraped_profiles[0].data

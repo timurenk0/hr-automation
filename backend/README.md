@@ -211,7 +211,9 @@ criteria, weights, assessments, evidence, and a summary in one provider invocati
 Python validates the rubric and calculates the score and assessment coverage.
 `DocumentAIWorkflow` builds candidate context from saved PDF text and eligible
 cached GitHub/LinkedIn payloads, checks the versioned cache, and persists the scored
-result and input snapshot. The workflow closes worker-owned read sessions before
+result and input snapshot. Professional provider fields are selected before
+hashing, model input, and snapshot persistence; original scraper data is unchanged.
+Historical evaluation snapshots remain readable as stored. The workflow closes worker-owned read sessions before
 awaiting OpenAI, then saves new results in a separate write transaction.
 
 POST requires `{"job_description": "Python developer", "refresh": false}`.

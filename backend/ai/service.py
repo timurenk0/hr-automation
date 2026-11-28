@@ -3,6 +3,7 @@ from typing import Literal
 
 from pydantic import ValidationError
 
+from ai.context import prepare_candidate_context
 from ai.provider import AIProvider
 from ai.prompts import CANDIDATE_EVALUATION_INSTRUCTIONS
 from ai.schemas import CandidateContext, CandidateEvaluation, ScoredCandidateEvaluation
@@ -39,7 +40,9 @@ class AIService:
             raise ValueError("Job description cannot be empty")
         if not isinstance(candidate_context, CandidateContext):
             raise ValueError("A valid candidate context is required")
-        context = CandidateContext.model_validate(candidate_context.model_dump())
+        # Also project direct service inputs. The projection is idempotent, so
+        # workflow snapshots and the actual model input remain identical.
+        context = prepare_candidate_context(candidate_context)
         if not context.pdf_text.strip() and not any(
             profile.data for profile in context.scraped_profiles
         ):

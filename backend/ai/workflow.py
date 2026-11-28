@@ -6,7 +6,7 @@ from anyio.to_thread import run_sync
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from ai.context import CandidateContextBuilder
+from ai.context import CandidateContextBuilder, prepare_candidate_context
 from ai.exceptions import (
     AIEvaluationGenerationError, AIEvaluationNotFoundError,
     AIInvalidCandidateContextError, AIInvalidJobDescriptionError,
@@ -68,12 +68,15 @@ class DocumentAIWorkflow:
 
         # The builder closes its worker-owned read session before returning a DTO.
         context = await self._context.build_async(document_id)
-        if not context.pdf_text.strip() and not any(profile.data for profile in context.scraped_profiles):
-            raise AIInvalidCandidateContextError()
         try:
+            # Use the same projection for injected builders, cache keys, model
+            # input and persisted snapshots. Historical reads stay unmodified.
+            context = prepare_candidate_context(context)
             context_hash = hash_source_text(context.to_json())
         except (TypeError, ValueError) as error:
             raise AIInvalidCandidateContextError() from error
+        if not context.pdf_text and not any(profile.data for profile in context.scraped_profiles):
+            raise AIInvalidCandidateContextError()
 
         if not refresh:
             cached = await run_sync(

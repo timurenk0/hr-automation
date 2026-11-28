@@ -1,4 +1,4 @@
-CANDIDATE_EVALUATION_PROMPT_VERSION = "1"
+CANDIDATE_EVALUATION_PROMPT_VERSION = "2"
 
 CANDIDATE_EVALUATION_INSTRUCTIONS = """
 Evaluate the supplied candidate against the supplied job description in one response.
@@ -29,6 +29,8 @@ ASSESSMENT
   assessments may have an empty evidence list. Never manufacture quotations.
 
 PROVENANCE
+- Profile objects contain selected professional fields. Use only the supplied
+  evidence; never infer qualifications from omitted fields or provider metadata.
 - For PDF evidence use source="pdf", link_id=null, and an exact excerpt of pdf_text.
 - For profile evidence use source="scraped_profile", its exact saved link_id, and
   an exact excerpt of a string field or a field name in that profile's data.

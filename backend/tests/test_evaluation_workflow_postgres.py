@@ -1,4 +1,5 @@
 import asyncio
+from copy import deepcopy
 from threading import get_ident
 from types import SimpleNamespace
 import json
@@ -18,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from ai.dependencies import get_ai_session_factory, get_document_ai_workflow
 from ai.models import DocumentAIAnalysis, DocumentEvaluation
-from ai.prompts import CANDIDATE_EVALUATION_INSTRUCTIONS
+from ai.prompts import CANDIDATE_EVALUATION_INSTRUCTIONS, CANDIDATE_EVALUATION_PROMPT_VERSION
 from ai.repository import hash_source_text
 from ai.router import router
 from ai.schemas import CandidateContext, CandidateEvaluation
@@ -28,6 +29,7 @@ from core import lifespan as lifecycle
 from core.database import get_db
 from core.exception_handlers import register_exception_handlers
 from pdf.models import PDFDocument, PDFLink
+from scraper.models import ScrapeResult
 from scraper.repository import ScrapeResultRepository
 from scraper.dependencies import get_scrape_session_factory
 
@@ -210,15 +212,20 @@ def test_upload_evaluate_cache_refresh_and_restart_read(
     snapshot = CandidateContext.model_validate(first["candidate_context"])
     assert first["context_hash"] == hash_source_text(snapshot.to_json())
     assert snapshot.pdf_text == uploaded.json()["content"].strip()
-    assert [profile.data for profile in snapshot.scraped_profiles] == [github_profile_payload, linkedin_payload]
+    assert [profile.data for profile in snapshot.scraped_profiles] == [{"profile": {
+        "user": {"username": "alice", "bio": "Developer"},
+        "repos": [{"name": "project", "description": "Example", "language": "Python", "topics": ["api"]}],
+    }}, {"experience": linkedin_payload["experience"], "skills": linkedin_payload["skills"]}]
     assert first["model_name"] == "test-model"
-    assert first["prompt_version"] == first["schema_version"] == "1"
+    assert first["prompt_version"] == CANDIDATE_EVALUATION_PROMPT_VERSION
+    assert first["schema_version"] == "1"
     assert first["created_at"].endswith("Z")
     context.client.responses.parse.assert_awaited_once()
     arguments = context.client.responses.parse.await_args.kwargs
     assert arguments["instructions"] == CANDIDATE_EVALUATION_INSTRUCTIONS
     assert arguments["text_format"] is CandidateEvaluation
     assert json.loads(arguments["input"].split("CANDIDATE INFORMATION:\n", 1)[1]) == first["candidate_context"]
+    assert hash_source_text(arguments["input"].split("CANDIDATE INFORMATION:\n", 1)[1]) == first["context_hash"]
     phases = context.sessions[before:]
     assert len(phases) == 3
     assert all("commit" not in session.operations for session in phases[:-1])
@@ -269,6 +276,104 @@ def test_missing_credentials_only_affect_cache_misses(context):
     context.client.responses.parse.assert_awaited_once()
 
 
+def test_historical_full_snapshot_and_evidence_stay_readable_without_reusing_old_cache(
+    context, github_profile_payload, linkedin_payload,
+):
+    from ai.context import CandidateContextBuilder
+    from ai.repository import DocumentEvaluationRepository
+    from ai.scoring import score_evaluation
+
+    identity = seed_document(context)
+    ids = seed_sources(context, identity, github_profile_payload, linkedin_payload)
+    historical_context = CandidateContextBuilder(context.factory).build(identity)
+    for profile, payload in zip(historical_context.scraped_profiles, [github_profile_payload, linkedin_payload]):
+        profile.data = deepcopy(payload)
+    # Old evaluations may cite a field intentionally omitted by the new policy.
+    historical_result = score_evaluation(generated("Alice", link_id=ids[1]))
+    with Session(context.engine) as session:
+        saved = DocumentEvaluationRepository(session).create(
+            identity, job_description="Python developer", candidate_context=historical_context,
+            result=historical_result, model_name="test-model", prompt_version="1", schema_version="1",
+        )
+        old_id = saved.id
+        old_hash = saved.context_hash
+        session.commit()
+
+    response = post(context, identity)
+    assert response.status_code == 200, response.text
+    current = response.json()
+    assert current["id"] != str(old_id)
+    assert current["prompt_version"] == "2"
+    assert "firstName" not in current["candidate_context"]["scraped_profiles"][1]["data"]
+    context.client.responses.parse.assert_awaited_once()
+    assert count(context) == 2
+
+    context.app.state.openai_client = None
+    assert post(context, identity).json() == current
+    old_response = context.http.get(f"/api/pdf/{identity}/evaluations/{old_id}")
+    assert old_response.status_code == 200
+    historical = old_response.json()
+    assert historical["candidate_context"] == historical_context.model_dump(mode="json")
+    assert historical["context_hash"] == old_hash
+    assert historical["result"] == historical_result.model_dump(mode="json")
+    assert historical["prompt_version"] == "1"
+    assert context.http.get(f"/api/pdf/{identity}/evaluations").json() == [current, historical]
+    with Session(context.engine) as session:
+        saved = session.get(DocumentEvaluation, old_id)
+        assert saved is not None and saved.candidate_context == historical_context.model_dump(mode="json")
+    context.client.responses.parse.assert_awaited_once()
+
+
+def test_cache_uses_selected_evidence_and_model_input_matches_stored_snapshot(
+    context, github_profile_payload, linkedin_payload,
+):
+    identity = seed_document(context)
+    ids = seed_sources(context, identity, github_profile_payload, linkedin_payload)
+    first = post(context, identity).json()
+    changed = deepcopy(github_profile_payload)
+    changed["profile"]["user"]["followers"] += 100
+    changed["profile"]["repos"][0]["stars"] += 100
+    # Change only payload metadata, preserving the source timestamps/freshness.
+    with Session(context.engine) as session:
+        session.execute(sa.update(ScrapeResult).where(ScrapeResult.link_id == ids[0]).values(data=changed))
+        session.commit()
+    assert post(context, identity).json() == first
+    context.client.responses.parse.assert_awaited_once()
+
+    changed["profile"]["user"]["bio"] = "Python and PostgreSQL developer"
+    with Session(context.engine) as session:
+        session.execute(sa.update(ScrapeResult).where(ScrapeResult.link_id == ids[0]).values(data=changed))
+        session.commit()
+    response = post(context, identity)
+    assert response.status_code == 200, response.text
+    current = response.json()
+    assert current["id"] != first["id"]
+    assert current["context_hash"] != first["context_hash"]
+    model_json = context.client.responses.parse.await_args.kwargs["input"].split("CANDIDATE INFORMATION:\n", 1)[1]
+    assert hash_source_text(model_json) == current["context_hash"]
+    assert json.loads(model_json) == current["candidate_context"]
+    assert current["candidate_context"]["scraped_profiles"][0]["data"]["profile"]["user"]["bio"] == changed["profile"]["user"]["bio"]
+    assert context.client.responses.parse.await_count == 2
+    assert count(context) == 2
+
+
+def test_quote_from_omitted_source_data_cannot_create_a_persisted_evaluation(
+    context, github_profile_payload, linkedin_payload,
+):
+    identity = seed_document(context)
+    ids = seed_sources(context, identity, github_profile_payload, {
+        **linkedin_payload, "phone": "SYNTHETIC_CONTACT",
+    })
+    context.provider_output = generated("SYNTHETIC_CONTACT", link_id=ids[1])
+    response = post(context, identity)
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "AI_EVALUATION_GENERATION_FAILED"
+    assert count(context) == 0
+    assert all("commit" not in session.operations for session in context.sessions)
+    context.client.responses.parse.assert_awaited_once()
+    assert "SYNTHETIC_CONTACT" not in context.client.responses.parse.await_args.kwargs["input"]
+
+
 @pytest.mark.parametrize("change", ["job", "text", "scrape", "source_timestamp", "model", "prompt", "schema"])
 def test_cache_invalidates_changed_input_or_version(context, change, github_profile_payload, linkedin_payload):
     identity = seed_document(context)
@@ -299,7 +404,7 @@ def test_cache_invalidates_changed_input_or_version(context, change, github_prof
         context.app.dependency_overrides[get_document_ai_workflow] = lambda: DocumentAIWorkflow(
             context.factory, lambda: AIService(OpenAIProvider(context.client, "test-model")),
             model_name="test-model",
-            evaluation_prompt_version="2" if change == "prompt" else "1",
+            evaluation_prompt_version="next" if change == "prompt" else CANDIDATE_EVALUATION_PROMPT_VERSION,
             evaluation_schema_version="2" if change == "schema" else "1",
         )
     second = post(context, identity, job=job)

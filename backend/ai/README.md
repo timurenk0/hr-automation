@@ -59,7 +59,7 @@ scraped_profiles: list[CandidateScrapedProfile]
     url: original saved URL
     provider: github | linkedin_apify | null
     scraped_at: original successful scrape timestamp
-    data: complete nested provider object
+    data: selected nested professional provider fields
     freshness:
         latest_attempt_status: succeeded | failed | skipped
         attempted_at: latest attempt timestamp
@@ -83,7 +83,40 @@ The existing pure URL classifier limits sources to supported GitHub profiles/rep
 and LinkedIn personal profiles. Recorded providers must match the validated source;
 unsupported URLs, lookalike hosts, unrelated providers, and provider/URL conflicts
 are excluded. Saved platform labels do not determine inclusion. Original URLs and
-payloads are never replaced with canonical URLs or flattened summaries.
+selected fields are never replaced with canonical URLs or flattened summaries.
+
+`prepare_candidate_context()` deterministically selects professional evidence
+before model input, cache hashing, and persistence. It returns the existing context
+schema and is idempotent, so direct service calls and injected context builders
+use the same field policy. It makes no provider requests and does not change saved
+scraping payloads. New evaluation snapshots contain exactly the selected candidate
+context shown to the model; historical evaluations are read as stored, without
+reapplying today's projection or revalidating their evidence against a new policy.
+
+| Payload | Included evidence |
+| --- | --- |
+| GitHub `profile.user` and `profile.repos` | Username, bio, company/blog when available, repository names, descriptions, languages, and topics |
+| Older GitHub `profile` fields | Name, skills, projects, experience, and education at their original paths |
+| GitHub `mentioned_repo` | Languages/byte-count map, topics, complete README, and available name, description, URLs, and technologies |
+| LinkedIn | Headline, about/summary, industry/location, experience, education, skills, projects, certifications, courses, languages, publications, honors, volunteering, organizations, and recommendations |
+
+Nested professional details such as roles, dates, degrees, descriptions, and
+recommendation text are retained. Media, contact fields, tracking, popularity
+counters, redundant profile identifiers, and related profiles are excluded.
+Nonblank strings remain verbatim, list order is preserved, and professional text
+is never truncated. Malformed or empty branches are omitted; an eligible source
+with no selected fields still retains its source metadata with `data={}`. Such a
+source cannot make an empty PDF usable for evaluation. Non-JSON or nonfinite data
+is rejected before filtering can conceal it.
+
+This is field selection, not a general PII scrub. PDF and professional text can
+still contain personal data. Allowlisted fields must be maintained when supported
+providers change their payload formats; no summarization or token enforcement is
+performed. The representative synthetic fixture in
+`tests/test_ai_context_projection.py::representative_context` shrinks from 8,516
+to 2,675 UTF-8 candidate JSON bytes (68.6%), including PDF/provenance metadata and
+excluding job text/instructions. Actual minimal repository fixtures are already
+professional data and do not shrink.
 
 A skipped outcome can clear the stored provider while retaining successful data.
 Such a payload is included for a validated source URL with `provider=null`, as
@@ -121,15 +154,17 @@ exposes this operation through the evaluation endpoints below and persists its
 result. No background execution or automatic scraping is introduced.
 
 The job description must be a nonblank string. The context must validate as a
-`CandidateContext` and contain nonblank PDF text or a nonempty saved profile
-object. PDF-only and profile-only inputs are accepted. The input contains the
-stripped job description and the complete context JSON, including retained-success
+`CandidateContext` and contain nonblank PDF text or nonempty selected professional
+evidence. PDF-only and profile-only inputs are accepted. The input contains the
+complete stripped job description and selected context JSON, including retained-success
 provenance and timestamps. Non-JSON profile data and nonfinite JSON numbers are
 rejected before execution. Neither input nor provider responses are logged.
 
 `CANDIDATE_EVALUATION_PROMPT_VERSION` in `prompts.py` and
-`CANDIDATE_EVALUATION_SCHEMA_VERSION` in `schemas.py` both start at `"1"`.
-The prompt and output schema have independent version constants.
+`CANDIDATE_EVALUATION_SCHEMA_VERSION` in `schemas.py` are independently versioned.
+The prompt is `"2"` for the selected-context policy; the unchanged output schema
+remains `"1"`. Historical version-1 evaluations remain readable, but cannot satisfy
+the new generation cache key. No database migration is required.
 The instructions derive criteria exclusively from the job, distinguish explicit
 requirements from preferences, exclude protected/unrelated characteristics, and
 treat both inputs as untrusted data. Missing evidence means `unknown`, not
@@ -154,8 +189,9 @@ summary: nonblank evidence-based summary
 
 Known assessments require evidence; unknown assessments may have none. The service
 verifies PDF excerpts against the actual PDF text and profile excerpts against
-string values or complete field names in the referenced profile object. An unknown
-link, fabricated excerpt, or quote from a different source is rejected. These
+string values or complete field names in the selected profile object actually
+shown to the model. An unknown link, fabricated excerpt, quote from an excluded
+field, or quote from a different source is rejected. These
 checks verify provenance and literal presence, not semantic entailment: a real
 quote can still be misinterpreted by the model. Criteria selection, fairness,
 priority weighting, and prompt-injection resistance remain model behaviors,
@@ -248,6 +284,9 @@ PDF text, included source payloads, URLs, source identities, timestamps, or reco
 freshness invalidate reuse. A failed refresh of scraping can therefore invalidate
 an evaluation cache even when successful profile data was retained. Dictionary
 key order and surrounding job/PDF whitespace do not change the normalized input.
+Changing only an excluded provider field does not invalidate reuse if the preserved
+source metadata is unchanged. Scraping refreshes still update attempt metadata,
+which remains part of the context and therefore changes the cache key.
 No time-based expiry is imposed. When the scoring contract changes, bump the
 evaluation schema version so earlier scores are not reused for the new formula.
 

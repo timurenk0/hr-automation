@@ -215,8 +215,9 @@ def test_invalid_generated_rubric_fails_after_one_call(context, weight, duplicat
     provider.generate_structured.assert_awaited_once()
 
 
-def test_evaluation_versions_remain_unchanged():
-    assert CANDIDATE_EVALUATION_PROMPT_VERSION == CANDIDATE_EVALUATION_SCHEMA_VERSION == "1"
+def test_context_projection_increments_cache_version_without_changing_output_schema():
+    assert CANDIDATE_EVALUATION_PROMPT_VERSION == "2"
+    assert CANDIDATE_EVALUATION_SCHEMA_VERSION == "1"
 
 
 def test_evaluation_prompt_enforces_uncertainty_provenance_and_input_safety():

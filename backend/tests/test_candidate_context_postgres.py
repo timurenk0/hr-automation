@@ -111,14 +111,17 @@ def test_context_combines_real_cached_results_with_provenance_and_no_writes(
     by_id = {profile.link_id: profile for profile in result.scraped_profiles}
     github = by_id[context.saved.link_ids[0]]
     linkedin = by_id[context.saved.link_ids[1]]
-    assert github.data == github_profile_payload
+    assert github.data == {"profile": {
+        "user": {"username": "alice", "bio": "Developer"},
+        "repos": [{"name": "project", "description": "Example", "language": "Python", "topics": ["api"]}],
+    }}
     assert github.provider == "github"
     assert github.url == "https://github.com/alice"
     assert github.scraped_at == first
     assert github.freshness.attempted_at == latest
     assert github.freshness.latest_attempt_status == "failed"
     assert github.freshness.uses_retained_success is True
-    assert linkedin.data == linkedin_payload
+    assert linkedin.data == {"experience": linkedin_payload["experience"], "skills": linkedin_payload["skills"]}
     assert linkedin.provider is None
     assert linkedin.url == "https://www.linkedin.com/in/alice"
     assert linkedin.scraped_at == first
@@ -135,6 +138,10 @@ def test_context_combines_real_cached_results_with_provenance_and_no_writes(
     assert context.builder.build(context.saved.document_id).to_json() == serialized
     with Session(context.engine) as session:
         assert session.scalar(sa.select(sa.func.count()).select_from(ScrapeResult)) == 4
+        saved_github = session.get(ScrapeResult, github.link_id)
+        saved_linkedin = session.get(ScrapeResult, linkedin.link_id)
+        assert saved_github is not None and saved_github.data == github_profile_payload
+        assert saved_linkedin is not None and saved_linkedin.data == linkedin_payload
     assert context.sessions[0] is not context.sessions[1]
 
 
@@ -178,7 +185,7 @@ def test_latest_successful_payload_replaces_older_success_and_survives_failed_re
         for number in (1, 2):
             repository.upsert_result(
                 context.saved.link_ids[0], provider="github", status="succeeded",
-                data={"profile": {"revision": number}}, attempted_at=stamp + timedelta(hours=number),
+                data={"profile": {"bio": f"Developer revision {number}"}}, attempted_at=stamp + timedelta(hours=number),
             )
         repository.upsert_result(
             context.saved.link_ids[0], provider="github", status="failed", error_code="PROVIDER_TIMEOUT",
@@ -188,7 +195,7 @@ def test_latest_successful_payload_replaces_older_success_and_survives_failed_re
 
     profile = context.builder.build(context.saved.document_id).scraped_profiles[0]
 
-    assert profile.data == {"profile": {"revision": 2}}
+    assert profile.data == {"profile": {"bio": "Developer revision 2"}}
     assert profile.scraped_at == stamp + timedelta(hours=2)
     assert profile.freshness.attempted_at == stamp + timedelta(hours=3)
 
