@@ -23,10 +23,10 @@ the Docker image.
   [evaluation API](ai/README.md#evaluation-http-workflow) for request and cache semantics.
 
 The document listing endpoint is **`GET /api/pdf`**. The old `/api/pdf-parsed`
-endpoint and its in-memory storage have been removed. The frontend's
-`ParsedFiles.tsx` still calls the removed endpoint and will receive HTTP 404.
-Frontend migration is pending: it needs to use `/api/pdf` with its array response
-and structured link objects.
+endpoint and its in-memory storage have been removed. The frontend now uses
+`GET /api/pdf` and document detail through its typed API client, and uploads with
+the multipart `pdf` field. Candidate identity and AI score panels still contain
+placeholder values; scraping and evaluation controls are not yet integrated.
 
 ## Local setup
 
